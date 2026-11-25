@@ -4,6 +4,10 @@
 
 > **Status:** All **7 stages (`validate`, `synth`, `train`, `merge`, `export`, `eval`, `card`) are live and implemented** with atomic writes, manifest resume/hash-invalidation, deterministic `f16`-as-oracle evaluation, and auto-generated model cards. Note: the committed smoke config (`configs/smoke_qwen3_0.6b.yaml`) runs `Qwen/Qwen3-0.6B` on 30 synthetic lines for 5 steps to validate the pipeline end-to-end — it is **not** a production character personality model.
 
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) — public-domain corpus included, v2 multimodal/MLX, v1.1 Sherlock 8B run deferred on GPU availability.
+
 ## Quickstart
 
 ```bash
