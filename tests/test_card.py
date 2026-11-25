@@ -247,12 +247,12 @@ def test_run_card_renders_complete_honest_model_card(tmp_path: Path) -> None:
     assert "Observe the wax beside the lock—held steady by a calm hand." in md
     assert "Certainly! As an AI language model by Alibaba, I am Qwen." in md
 
-    # Caveats & missing examples/sherlock_300.txt note
+    # Caveats & corpus presence check (examples/sherlock_300.txt is now present in repo)
     assert "Psychometrics ≠ personality validity" in md
     assert "Small-corpus overfitting" in md
     assert "measures quantization loss, not absolute character quality" in md
     assert "Synthetic reverse-prompts carry base-model bias" in md
-    assert "examples/sherlock_300.txt" in md
+    assert "Corpus Availability Note" not in md
 
 
 def test_render_model_card_omits_missing_sherlock_notice_when_present(tmp_path: Path) -> None:
@@ -270,6 +270,17 @@ def test_render_model_card_omits_missing_sherlock_notice_when_present(tmp_path: 
     )
     assert "Corpus Availability Note" not in md
     assert "deadbeef" in md
+
+    md_missing = render_model_card(
+        manifest=manifest,  # type: ignore[arg-type]
+        scorecard=scorecard,
+        qualitative_diff=qdiff,
+        config_dict=cfg.resolved_dict(),
+        personaforge_sha="deadbeef",
+        sherlock_300_present=False,
+    )
+    assert "Corpus Availability Note" in md_missing
+    assert "examples/sherlock_300.txt" in md_missing
 
 
 def test_run_card_fails_cleanly_without_scorecard(tmp_path: Path) -> None:

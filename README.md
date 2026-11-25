@@ -86,7 +86,6 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 ## Honesty & Caveats
 
 - **Pipeline verified ≠ production 0.6B personality:** All 7 stages are real implementations with real measurements, not stubs. However, `Qwen/Qwen3-0.6B` trained for 5 steps on 30 synthetic lines is strictly a pipeline smoke test, not a production character model.
-- **Missing `examples/sherlock_300.txt`:** The full 300-line public-domain Sherlock Holmes corpus is not yet committed in `examples/sherlock_300.txt`; `MODEL_CARD.md` notes this honestly whenever it is absent.
 - **Psychometrics ≠ psychological validity:** IPIP-50 Likert self-report scores measure response stability relative to the `f16` oracle under quantization, not genuine personality validity.
 - **`f16`-as-oracle scope:** Quantization KLD, IPIP flip rate, and `f16` style cosine measure degradation relative to the fine-tuned `f16` model, not absolute character quality.
 - **Small-corpus limits & base-model bias:** Small character corpora easily overfit (flagged via `eval_loss > train_loss` in `MODEL_CARD.md`), and synthetic reverse-prompts inherit phrasing and refusal priors from the base model.
