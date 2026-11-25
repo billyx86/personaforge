@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personaforge"
+version = "0.1.0"
+description = "Local-LLM personality pipeline for dense Qwen3 models."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.12",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+train = [
+    "unsloth",
+    "transformers",
+    "peft",
+    "trl",
+    "datasets",
+    "accelerate",
+    "torch",
+    "bitsandbytes",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+personaforge = "personaforge.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["personaforge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: tests requiring an NVIDIA GPU and the [train] stack",
+]
