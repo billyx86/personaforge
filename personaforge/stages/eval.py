@@ -18,6 +18,7 @@ from typing import Any
 
 import requests
 
+from personaforge.device import resolve_backend
 from personaforge.io import atomic_write_json
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -495,15 +496,17 @@ class LlamaServerClient:
         ctx_size: int,
         seed: int,
         gpu_id: int,
+        backend: str = "cuda",
         log_path: Path | None = None,
         startup_timeout_s: float = 180.0,
-        request_timeout_s: float = 180.0,
+        request_timeout_s: float = 300.0,
     ) -> None:
         self.server_bin = server_bin
         self.model_path = model_path
         self.ctx_size = ctx_size
         self.seed = seed
         self.gpu_id = gpu_id
+        self.backend = backend
         self.log_path = log_path
         self.startup_timeout_s = startup_timeout_s
         self.request_timeout_s = request_timeout_s
@@ -515,6 +518,7 @@ class LlamaServerClient:
     def __enter__(self) -> "LlamaServerClient":
         self.port = _pick_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
+        ngl = "0" if self.backend == "cpu" else "99"
         cmd = [
             str(self.server_bin),
             "-m",
@@ -526,7 +530,7 @@ class LlamaServerClient:
             "-c",
             str(self.ctx_size),
             "-ngl",
-            "99",
+            ngl,
             "-np",
             "1",
             "--seed",
@@ -539,7 +543,7 @@ class LlamaServerClient:
             str(EVAL_TOP_P),
         ]
         env = dict(os.environ)
-        env["CUDA_VISIBLE_DEVICES"] = str(self.gpu_id)
+        env["CUDA_VISIBLE_DEVICES"] = "" if self.backend == "cpu" else str(self.gpu_id)
 
         _append_log(self.log_path, f"[eval] starting llama-server: {' '.join(cmd)}")
         if self.log_path is not None:
@@ -662,10 +666,11 @@ def _run_perplexity_subprocess(
     cmd: list[str],
     *,
     gpu_id: int,
+    backend: str = "cuda",
     log_path: Path | None,
 ) -> tuple[int, str]:
     env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    env["CUDA_VISIBLE_DEVICES"] = "" if backend == "cpu" else str(gpu_id)
     _append_log(log_path, f"$ {' '.join(cmd)}")
     proc = subprocess.run(
         cmd,
@@ -691,6 +696,7 @@ def _compute_kld_all_quants(
     run_name: str,
     ctx_size: int,
     gpu_id: int,
+    backend: str = "cuda",
     tokenizer: Any,
     log_path: Path | None,
 ) -> dict[str, Any]:
@@ -711,6 +717,7 @@ def _compute_kld_all_quants(
     # Apply conservative 10% safety factor for slight HF-vs-GGUF tokenization differences.
     kld_ctx = _select_kld_ctx_size(int(est_tokens * 0.90), ctx_size)
     kld_base_file = eval_dir / f"{run_name}-f16.kld.tmp"
+    ngl = "0" if backend == "cpu" else "99"
 
     per_quant: dict[str, dict[str, Any]] = {}
     try:
@@ -730,11 +737,13 @@ def _compute_kld_all_quants(
                 "-b",
                 str(kld_ctx),
                 "-ngl",
-                "99",
+                ngl,
                 "--kl-divergence-base",
                 str(kld_base_file),
             ]
-            rc, base_out = _run_perplexity_subprocess(base_cmd, gpu_id=gpu_id, log_path=log_path)
+            rc, base_out = _run_perplexity_subprocess(
+                base_cmd, gpu_id=gpu_id, backend=backend, log_path=log_path
+            )
             parsed_base = parse_llama_perplexity_output(base_out)
 
             # Retry once with exact llama.cpp token count if GGUF tokenized slightly shorter.
@@ -785,12 +794,14 @@ def _compute_kld_all_quants(
                 "-b",
                 str(kld_ctx),
                 "-ngl",
-                "99",
+                ngl,
                 "--kl-divergence-base",
                 str(kld_base_file),
                 "--kl-divergence",
             ]
-            rc, q_out = _run_perplexity_subprocess(q_cmd, gpu_id=gpu_id, log_path=log_path)
+            rc, q_out = _run_perplexity_subprocess(
+                q_cmd, gpu_id=gpu_id, backend=backend, log_path=log_path
+            )
             if rc != 0:
                 raise RuntimeError(
                     f"llama-perplexity KLD failed for {quant} (exit {rc}). "
@@ -953,6 +964,7 @@ def _parse_ipip_digit(raw_reply: str, item_id: str) -> int:
 def run_eval(
     ctx: StageContext,
     *,
+    backend: str | None = None,
     kld_runner: Callable[..., dict[str, Any]] | None = None,
     server_factory: Callable[[str, Path], Any] | None = None,
     embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
@@ -970,6 +982,18 @@ def run_eval(
     eval_dir = ctx.run_dir / "eval"
     eval_dir.mkdir(parents=True, exist_ok=True)
     log_path = ctx.log_path or (ctx.run_dir / "logs" / "eval.log")
+
+    backend_info = resolve_backend(
+        explicit=backend or ctx.backend or cfg.backend,
+        gpu_id=cfg.gpu_id,
+        log_path=log_path,
+    )
+    chosen_backend = backend_info["backend"]
+    _append_log(
+        log_path,
+        f"[eval] resolved backend={chosen_backend} "
+        f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
+    )
 
     # Verify all required GGUF files exist and are non-empty before starting.
     gguf_by_quant: dict[str, Path] = {}
@@ -1019,6 +1043,7 @@ def run_eval(
             run_name=cfg.name,
             ctx_size=cfg.eval.ctx_size,
             gpu_id=cfg.gpu_id,
+            backend=chosen_backend,
             tokenizer=active_tokenizer,
             log_path=log_path,
         )
@@ -1048,6 +1073,7 @@ def run_eval(
                 ctx_size=cfg.eval.ctx_size,
                 seed=cfg.seed,
                 gpu_id=cfg.gpu_id,
+                backend=chosen_backend,
                 log_path=log_path,
             )
 
@@ -1348,6 +1374,7 @@ def run_eval(
     return StageResult(
         outputs=outputs,
         telemetry={
+            "backend": chosen_backend,
             "quants": quants_seq,
             "smoke_subset": cfg.eval.smoke_subset,
             "kld_ctx_size": kld_report.get("kld_ctx_size"),

@@ -212,6 +212,7 @@ class Stager:
                 manifest=manifest,
                 dry_run=False,
                 log_path=log_file,
+                backend=self.config.backend,
             )
             try:
                 result = fn(ctx)

@@ -155,6 +155,7 @@ def test_core_modules_do_not_import_gpu_stack() -> None:
         "import sys\n"
         "import personaforge.cli\n"
         "import personaforge.config\n"
+        "import personaforge.device\n"
         "import personaforge.io\n"
         "import personaforge.manifest\n"
         "import personaforge.stager\n"
