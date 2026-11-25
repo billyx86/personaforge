@@ -52,14 +52,9 @@ def test_manifest_status_machine_persists_atomically(tmp_path: Path) -> None:
     assert "not implemented" in (reloaded.stages["synth"].error or "")
 
 
-def test_stages_registry_has_five_real_stages_and_two_honest_stubs() -> None:
-    real_stages = ("validate", "synth", "train", "merge", "export")
-    stub_stages = ("eval", "card")
-    for stage in real_stages:
+def test_stages_registry_has_all_seven_real_stages() -> None:
+    for stage in STAGE_ORDER:
         assert not is_stub(stage)
-        assert callable(get_stage(stage))
-    for stage in stub_stages:
-        assert is_stub(stage)
         assert callable(get_stage(stage))
 
     with pytest.raises(KeyError):
@@ -80,7 +75,9 @@ def test_stager_dry_run_writes_manifest_without_fake_done(tmp_path: Path) -> Non
     assert all(manifest.stages[s].status == StageStatus.PENDING for s in STAGE_ORDER)
 
 
-def test_stager_validate_succeeds_and_stub_fails_honestly(tmp_path: Path) -> None:
+def test_stager_validate_succeeds_and_missing_upstream_or_stub_fails_honestly(tmp_path: Path) -> None:
+    from personaforge.stages import make_stub
+
     # Local dense Qwen3 config so test is fast & offline-deterministic.
     local_model = tmp_path / "local_qwen3"
     local_model.mkdir()
@@ -100,16 +97,27 @@ def test_stager_validate_succeeds_and_stub_fails_honestly(tmp_path: Path) -> Non
     assert (val_report.run_dir / "config.resolved.yaml").is_file()
     assert (val_report.run_dir / "data" / "validated.json").is_file()
 
-    # Running eval->card stops honestly at eval (stub, not implemented).
-    stub_report = stager.run(from_stage="eval", to_stage="card")
-    assert not stub_report.ok
-    assert stub_report.failed_stage == "eval"
-    assert "not implemented" in (stub_report.error or "").lower()
+    # Running eval->card without prior export stops honestly with FileNotFoundError.
+    eval_report = stager.run(from_stage="eval", to_stage="card")
+    assert not eval_report.ok
+    assert eval_report.failed_stage == "eval"
+    assert "gguf" in (eval_report.error or "").lower()
 
-    manifest = load_manifest(stub_report.manifest_path)
+    manifest = load_manifest(eval_report.manifest_path)
     assert manifest.stages["validate"].status == StageStatus.DONE
     assert manifest.stages["eval"].status == StageStatus.FAILED
     assert manifest.stages["card"].status == StageStatus.PENDING
+
+    # StubStage contract remains honest if registered explicitly.
+    stub_stager = Stager(
+        cfg,
+        runs_dir=tmp_path / "stub_check",
+        stage_registry={s: make_stub(s) for s in STAGE_ORDER},
+    )
+    stub_report = stub_stager.run(from_stage="eval", to_stage="card")
+    assert not stub_report.ok
+    assert stub_report.failed_stage == "eval"
+    assert "not implemented" in (stub_report.error or "").lower()
 
 
 def test_stager_resume_hash_invalidation_force_and_bounds(tmp_path: Path) -> None:
@@ -191,7 +199,7 @@ def test_cli_end_to_end_validate_dry_run_status_and_stub_exit(tmp_path: Path) ->
     assert "sherlock-qwen3-8b" in res_status.output
     assert "pending" in res_status.output
 
-    res_stub = runner.invoke(
+    res_eval_fail = runner.invoke(
         app,
         [
             "run",
@@ -205,8 +213,8 @@ def test_cli_end_to_end_validate_dry_run_status_and_stub_exit(tmp_path: Path) ->
             str(tmp_path),
         ],
     )
-    assert res_stub.exit_code != 0
-    assert "not implemented" in res_stub.output.lower()
+    assert res_eval_fail.exit_code != 0
+    assert "gguf" in res_eval_fail.output.lower()
 
     res_resume_dry = runner.invoke(
         app,

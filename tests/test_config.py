@@ -164,6 +164,8 @@ def test_core_modules_do_not_import_gpu_stack() -> None:
         "import personaforge.stages.train\n"
         "import personaforge.stages.merge\n"
         "import personaforge.stages.export\n"
+        "import personaforge.stages.eval\n"
+        "import personaforge.stages.card\n"
         "forbidden = {'torch', 'transformers', 'peft', 'trl', 'unsloth'}\n"
         "leaked = sorted(forbidden.intersection(sys.modules))\n"
         "assert not leaked, f'Forbidden ML modules imported: {leaked}'\n"
