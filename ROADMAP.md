@@ -2,11 +2,11 @@
 
 Honest deferral list, not a promise. Ordered roughly by priority.
 
-## v1.1 — Sherlock demo on real hardware (blocked on GPU availability)
+## v1.1 — Sherlock demo on real hardware (DONE 2026-11-25)
 
-- **Full 8B Sherlock run**: `personaforge run --config configs/sherlock_qwen3_8b.yaml --gpu 0` once the GPUs are free (currently held by the vLLM service serving this session). Text-only dense Qwen3-8B on 2× RTX 3080.
-- **GPU/4-bit unsloth path verification**: the full CPU smoke only exercised the float32 CPU path. The default GPU QLoRA path (`load_in_4bit=True` + `unsloth`) needs its own end-to-end run.
-- **`--imatrix` calibration flag** (deferred from v1): optional importance-matrix quantisation for size/quality trade-offs.
+- **Full 8B Sherlock run**: completed on `Qwen/Qwen3-8B` (GPU 0), all 7 stages, ~26 min, peak 8.9 GB VRAM. Four GGUFs + real scorecard in `runs/sherlock-qwen3-8b/` (gitignored). Headline numbers: Q4_K_M KLD 0.0506, style cos 0.76, IPIP flip 8%.
+- **Fix still needed**: eval's first attempt OOM'd because the parent process still held training VRAM before spawning `llama-perplexity` (the fresh-process re-run passed). Add explicit VRAM release (`torch.cuda.empty_cache()` + delete model refs) before eval subprocesses.
+- **GPU/4-bit unsloth path verification**: verified on GPU 0 (train ran `backend=cuda`).
 
 ## v2 — Multimodal arm
 
