@@ -76,6 +76,11 @@ def run_cmd(
         "--force",
         help="Re-run stages even if input_hash and outputs are up to date.",
     ),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help="Resume from manifest.json, skipping up-to-date stages (default unless --force).",
+    ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
@@ -88,6 +93,10 @@ def run_cmd(
     ),
 ) -> None:
     """Run (or dry-run) pipeline stages in order."""
+    if force and resume:
+        typer.echo("Flag conflict: --force and --resume cannot be combined.", err=True)
+        raise typer.Exit(code=1)
+
     overrides = _build_cli_overrides(gpu=gpu, name=name, quants=quants)
     try:
         cfg = load_config(config, cli_overrides=overrides)
@@ -146,13 +155,20 @@ def validate_cmd(
     overrides = _build_cli_overrides(gpu=gpu, name=name)
     try:
         cfg = load_config(config, cli_overrides=overrides)
-        arch_info = check_model_arch(cfg.model_id, modality=cfg.modality)
+        arch_info = check_model_arch(cfg.model_id, modality=cfg.modality, fetch_remote=True)
     except (FileNotFoundError, ValidationError, ValueError) as exc:
         typer.echo(f"Validation failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     typer.echo(f"Config OK: name={cfg.name} model={cfg.model_id} modality={cfg.modality}")
-    typer.echo(f"Arch check: {arch_info['status']} ({arch_info.get('arch') or arch_info.get('expected_arch')})")
+    arch_label = arch_info.get("arch") or arch_info.get("expected_arch")
+    rev = arch_info.get("hf_revision")
+    rev_suffix = f" rev={rev[:12]}" if rev else ""
+    typer.echo(
+        f"Arch check: {arch_info['status']} ({arch_label}, model_type={arch_info.get('model_type')}){rev_suffix}"
+    )
+    if arch_info.get("warning"):
+        typer.echo(f"Warning: {arch_info['warning']}", err=True)
     typer.echo(f"Quants: {', '.join(cfg.quants)}")
     if not Path(cfg.lines_path).expanduser().is_file():
         typer.echo(f"Note: lines_path does not exist yet: {cfg.lines_path}")

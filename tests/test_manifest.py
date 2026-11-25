@@ -52,9 +52,13 @@ def test_manifest_status_machine_persists_atomically(tmp_path: Path) -> None:
     assert "not implemented" in (reloaded.stages["synth"].error or "")
 
 
-def test_stages_registry_has_validate_and_six_honest_stubs() -> None:
-    assert not is_stub("validate")
-    for stage in STAGE_ORDER[1:]:
+def test_stages_registry_has_five_real_stages_and_two_honest_stubs() -> None:
+    real_stages = ("validate", "synth", "train", "merge", "export")
+    stub_stages = ("eval", "card")
+    for stage in real_stages:
+        assert not is_stub(stage)
+        assert callable(get_stage(stage))
+    for stage in stub_stages:
         assert is_stub(stage)
         assert callable(get_stage(stage))
 
@@ -77,20 +81,35 @@ def test_stager_dry_run_writes_manifest_without_fake_done(tmp_path: Path) -> Non
 
 
 def test_stager_validate_succeeds_and_stub_fails_honestly(tmp_path: Path) -> None:
-    cfg = load_config(REPO_ROOT / "configs" / "sherlock_qwen3_8b.yaml")
+    # Local dense Qwen3 config so test is fast & offline-deterministic.
+    local_model = tmp_path / "local_qwen3"
+    local_model.mkdir()
+    (local_model / "config.json").write_text(
+        '{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}',
+        encoding="utf-8",
+    )
+    cfg = load_config(
+        REPO_ROOT / "configs" / "sherlock_qwen3_8b.yaml",
+        cli_overrides={"model_id": str(local_model)},
+    )
     stager = Stager(cfg, runs_dir=tmp_path)
 
-    # Full run executes validate (done) and stops honestly at synth (failed).
-    report = stager.run()
-    assert not report.ok
-    assert report.failed_stage == "synth"
-    assert "not implemented" in (report.error or "").lower()
+    # Validate succeeds and writes config.resolved.yaml + data/validated.json.
+    val_report = stager.run(from_stage="validate", to_stage="validate")
+    assert val_report.ok
+    assert (val_report.run_dir / "config.resolved.yaml").is_file()
+    assert (val_report.run_dir / "data" / "validated.json").is_file()
 
-    manifest = load_manifest(report.manifest_path)
+    # Running eval->card stops honestly at eval (stub, not implemented).
+    stub_report = stager.run(from_stage="eval", to_stage="card")
+    assert not stub_report.ok
+    assert stub_report.failed_stage == "eval"
+    assert "not implemented" in (stub_report.error or "").lower()
+
+    manifest = load_manifest(stub_report.manifest_path)
     assert manifest.stages["validate"].status == StageStatus.DONE
-    assert (report.run_dir / "config.resolved.yaml").is_file()
-    assert manifest.stages["synth"].status == StageStatus.FAILED
-    assert manifest.stages["train"].status == StageStatus.PENDING
+    assert manifest.stages["eval"].status == StageStatus.FAILED
+    assert manifest.stages["card"].status == StageStatus.PENDING
 
 
 def test_stager_resume_hash_invalidation_force_and_bounds(tmp_path: Path) -> None:
@@ -179,12 +198,18 @@ def test_cli_end_to_end_validate_dry_run_status_and_stub_exit(tmp_path: Path) ->
             "--config",
             cfg_path,
             "--from",
-            "synth",
+            "eval",
             "--to",
-            "synth",
+            "eval",
             "--runs-dir",
             str(tmp_path),
         ],
     )
     assert res_stub.exit_code != 0
     assert "not implemented" in res_stub.output.lower()
+
+    res_resume_dry = runner.invoke(
+        app,
+        ["run", "--config", cfg_path, "--resume", "--dry-run", "--runs-dir", str(tmp_path)],
+    )
+    assert res_resume_dry.exit_code == 0, res_resume_dry.output

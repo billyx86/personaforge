@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from personaforge.config import RunConfig, config_slice_for_stage
+from personaforge.io import sha256_file
 from personaforge.manifest import (
     STAGE_ORDER,
     Manifest,
@@ -111,9 +114,23 @@ class Stager:
         return upstream
 
     def _stage_input_hash(self, manifest: Manifest, stage: str) -> str:
-        cslice = config_slice_for_stage(self.config, stage)
+        cslice = dict(config_slice_for_stage(self.config, stage))
+        if stage in ("validate", "synth"):
+            lines_file = Path(self.config.lines_path).expanduser()
+            if lines_file.is_file():
+                cslice["lines_sha256"] = sha256_file(lines_file)
         upstream = self._upstream_outputs(manifest, stage)
         return compute_input_hash(cslice, upstream)
+
+    def _stage_log_path(self, stage: str) -> Path:
+        return self.run_dir / "logs" / f"{stage}.log"
+
+    def _log_stage_event(self, log_file: Path, message: str) -> None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).isoformat()
+        with open(log_file, "a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] {message}\n")
+            fh.flush()
 
     def run(
         self,
@@ -184,15 +201,22 @@ class Stager:
             manifest.mark_running(stage, in_hash)
             save_manifest(manifest, self.manifest_file)
 
+            log_file = self._stage_log_path(stage)
+            self._log_stage_event(
+                log_file, f"START stage={stage} input_hash={in_hash[:12]}"
+            )
+
             ctx = StageContext(
                 config=self.config,
                 run_dir=self.run_dir,
                 manifest=manifest,
                 dry_run=False,
+                log_path=log_file,
             )
             try:
                 result = fn(ctx)
             except StageNotImplementedError as exc:
+                self._log_stage_event(log_file, f"FAILED (stub) stage={stage}: {exc}")
                 manifest.mark_failed(stage, str(exc))
                 save_manifest(manifest, self.manifest_file)
                 report.decisions.append(
@@ -208,6 +232,10 @@ class Stager:
                 report.error = str(exc)
                 return report
             except Exception as exc:
+                tb = traceback.format_exc()
+                self._log_stage_event(
+                    log_file, f"FAILED stage={stage}: {type(exc).__name__}: {exc}\n{tb}"
+                )
                 manifest.mark_failed(stage, f"{type(exc).__name__}: {exc}")
                 save_manifest(manifest, self.manifest_file)
                 report.decisions.append(
@@ -223,6 +251,9 @@ class Stager:
                 report.error = f"{type(exc).__name__}: {exc}"
                 return report
 
+            self._log_stage_event(
+                log_file, f"DONE stage={stage} outputs={len(result.outputs)}"
+            )
             manifest.mark_done(
                 stage,
                 outputs=result.outputs,

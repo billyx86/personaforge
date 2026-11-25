@@ -23,6 +23,7 @@ class StageContext:
     run_dir: Path
     manifest: Manifest
     dry_run: bool = False
+    log_path: Path | None = None
 
 
 @dataclass

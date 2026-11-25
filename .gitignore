@@ -13,3 +13,4 @@ merged/
 build/
 dist/
 .coverage
+unsloth_compiled_cache/

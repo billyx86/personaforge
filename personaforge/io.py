@@ -65,6 +65,32 @@ def atomic_write_yaml(path: Path | str, obj: Any) -> Path:
     return atomic_write_text(path, serialized)
 
 
+def atomic_write_jsonl(path: Path | str, records: list[Any]) -> Path:
+    """Atomically write JSON Lines (UTF-8, one JSON object per line) to ``path``."""
+    lines = [json.dumps(rec, ensure_ascii=False) for rec in records]
+    payload = ("\n".join(lines) + "\n") if lines else ""
+    return atomic_write_text(path, payload)
+
+
+def atomic_replace_file(src_tmp: Path | str, dst: Path | str) -> Path:
+    """Fsync ``src_tmp`` and atomically replace ``dst``, then fsync parent dir."""
+    src = Path(src_tmp)
+    target = Path(dst)
+    if not src.is_file():
+        raise FileNotFoundError(f"Temporary file does not exist: {src}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(src), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    os.replace(src, target)
+    _fsync_dir(target.parent)
+    return target
+
+
 def atomic_dir_replace(src_tmp_dir: Path | str, dst_dir: Path | str) -> Path:
     """Fsync contents of ``src_tmp_dir`` and replace ``dst_dir`` cleanly."""
     src = Path(src_tmp_dir)

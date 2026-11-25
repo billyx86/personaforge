@@ -235,13 +235,154 @@ def config_slice_for_stage(cfg: RunConfig, stage: str) -> dict[str, Any]:
     raise ValueError(f"Unknown stage name: {stage!r}")
 
 
-def check_model_arch(model_id: str, *, modality: str = SUPPORTED_MODALITY) -> dict[str, Any]:
-    """Capability seam check for model architecture (text-only v1, no network).
+def _parse_config_json(cfg_file: Path) -> tuple[dict[str, Any], list[str] | None]:
+    """Read and parse ``config.json`` (with first-1KB fallback for truncated/huge files)."""
+    raw_bytes = cfg_file.read_bytes()
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
+    parsed: dict[str, Any] = {}
+    architectures: list[str] | None = None
+    try:
+        loaded = json.loads(raw_text)
+        if isinstance(loaded, dict):
+            parsed = loaded
+            if isinstance(loaded.get("architectures"), list):
+                architectures = [str(a) for a in loaded["architectures"]]
+    except json.JSONDecodeError:
+        head_text = raw_bytes[:1024].decode("utf-8", errors="replace")
+        match = re.search(r'"architectures"\s*:\s*\[([^\]]*)\]', head_text, re.DOTALL)
+        if match:
+            architectures = re.findall(r'"([^"]+)"', match.group(1))
+    return parsed, architectures
+
+
+def _classify_text_architectures(
+    architectures: list[str] | None,
+    parsed_cfg: dict[str, Any],
+    source_desc: str,
+) -> tuple[str, str | None]:
+    """Validate dense text-only causal LM architecture.
+
+    Returns ``(matched_arch, warning_or_none)`` or raises ``ValueError``.
+    ``Qwen3ForCausalLM`` passes cleanly; other dense text-only ``*ForCausalLM``
+    architectures are allowed with a warning; VLMs, MoE models, and non-causal
+    architectures fail fast.
+    """
+    if not architectures:
+        raise ValueError(
+            f"Model at {source_desc} does not declare any architectures "
+            f"(expected dense text-only {SUPPORTED_TEXT_ARCH!r})."
+        )
+
+    # Reject multimodal / VLM configs explicitly.
+    vlm_keys = {"vision_config", "visual", "mm_projector_type", "image_token_id"}
+    present_vlm_keys = sorted(vlm_keys.intersection(parsed_cfg.keys()))
+    if present_vlm_keys:
+        raise ValueError(
+            f"Model at {source_desc} appears multimodal (config keys {present_vlm_keys}); "
+            f"v1 supports text-only dense models ({SUPPORTED_TEXT_ARCH!r})."
+        )
+
+    # Reject MoE configs explicitly.
+    num_experts = parsed_cfg.get("num_experts") or parsed_cfg.get("num_local_experts") or 0
+    if isinstance(num_experts, int) and num_experts > 1:
+        raise ValueError(
+            f"Model at {source_desc} is MoE (num_experts={num_experts}); "
+            f"v1 supports dense text-only models ({SUPPORTED_TEXT_ARCH!r})."
+        )
+
+    vlm_tokens = ("VL", "Vision", "MultiModal", "ForConditionalGeneration", "ImageText")
+    moe_tokens = ("Moe", "MoE", "Mixtral", "Switch", "DeepseekV3")
+
+    for arch in architectures:
+        if any(tok in arch for tok in vlm_tokens):
+            raise ValueError(
+                f"Model at {source_desc} is not a dense Qwen3 text model: "
+                f"expected architecture {SUPPORTED_TEXT_ARCH!r}, found VLM/multimodal {architectures!r}."
+            )
+        if any(tok in arch for tok in moe_tokens):
+            raise ValueError(
+                f"Model at {source_desc} is not a dense Qwen3 text model: "
+                f"expected dense {SUPPORTED_TEXT_ARCH!r}, found MoE architecture {architectures!r}."
+            )
+
+    if SUPPORTED_TEXT_ARCH in architectures:
+        return SUPPORTED_TEXT_ARCH, None
+
+    causal_archs = [a for a in architectures if a.endswith("ForCausalLM")]
+    if causal_archs:
+        chosen = causal_archs[0]
+        warning = (
+            f"Model architecture {chosen!r} is not {SUPPORTED_TEXT_ARCH!r}; "
+            "allowing other dense text-only causal LM architecture with warning."
+        )
+        return chosen, warning
+
+    raise ValueError(
+        f"Model at {source_desc} is not a dense Qwen3 text model: "
+        f"expected architecture {SUPPORTED_TEXT_ARCH!r}, found {architectures!r}."
+    )
+
+
+def _fetch_remote_config_json(model_id: str) -> tuple[Path, str | None]:
+    """Fetch ONLY ``config.json`` for a Hugging Face repo ID without downloading weights."""
+    try:
+        from huggingface_hub import snapshot_download  # lazy import (CLI-clean)
+    except ImportError:
+        snapshot_download = None
+
+    if snapshot_download is not None:
+        snapshot_dir = Path(
+            snapshot_download(
+                repo_id=model_id,
+                allow_patterns=["config.json"],
+            )
+        )
+        cfg_file = snapshot_dir / "config.json"
+        if not cfg_file.is_file():
+            raise FileNotFoundError(
+                f"HF repo {model_id!r} snapshot at {snapshot_dir} does not contain config.json"
+            )
+        # Snapshot directory basename is typically the 40-char HF commit SHA.
+        hf_revision = snapshot_dir.name if snapshot_dir.parent.name == "snapshots" else None
+        return cfg_file, hf_revision
+
+    # Lightweight fallback when huggingface_hub is not installed in a CLI-only env.
+    import tempfile
+    import requests
+
+    url = f"https://huggingface.co/{model_id}/resolve/main/config.json"
+    resp = requests.get(url, timeout=30)
+    if resp.status_code != 200:
+        raise ValueError(
+            f"Failed to fetch config.json for {model_id!r} from {url} "
+            f"(HTTP {resp.status_code})"
+        )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="personaforge_cfg_"))
+    cfg_file = tmp_dir / "config.json"
+    cfg_file.write_bytes(resp.content)
+    return cfg_file, None
+
+
+def check_model_arch(
+    model_id: str,
+    *,
+    modality: str = SUPPORTED_MODALITY,
+    fetch_remote: bool = False,
+) -> dict[str, Any]:
+    """Capability seam check for model architecture (text-only v1).
 
     If ``model_id`` resolves to a local path (a directory containing ``config.json``
-    or a ``config.json`` file itself), reads the first 1KB and asserts
-    ``Qwen3ForCausalLM`` is declared. Remote Hugging Face IDs are deferred without
-    network access at scaffold time.
+    or a ``config.json`` file itself), reads ``config.json`` and validates that
+    the architecture is text-only dense (``Qwen3ForCausalLM`` passes cleanly;
+    other dense text-only ``*ForCausalLM`` architectures warn-but-allow; VLMs
+    and MoE models fail fast).
+
+    For remote Hugging Face IDs:
+    - When ``fetch_remote=True``, fetches ONLY ``config.json`` via the HF Hub
+      client (``allow_patterns=["config.json"]`` — NO weight download) and
+      runs the same dense text-only check.
+    - When ``fetch_remote=False`` (default for offline unit tests), validates
+      identifier shape and returns ``status='deferred_remote'``.
     """
     if modality != SUPPORTED_MODALITY:
         raise ValueError(
@@ -255,41 +396,43 @@ def check_model_arch(model_id: str, *, modality: str = SUPPORTED_MODALITY) -> di
             raise FileNotFoundError(
                 f"Local model path {candidate} does not contain config.json"
             )
-        head_bytes = cfg_file.read_bytes()[:1024]
-        head_text = head_bytes.decode("utf-8", errors="replace")
+        parsed_cfg, architectures = _parse_config_json(cfg_file)
+        arch, warning = _classify_text_architectures(architectures, parsed_cfg, str(cfg_file))
 
-        architectures: list[str] | None = None
-        try:
-            parsed = json.loads(head_text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("architectures"), list):
-                architectures = [str(a) for a in parsed["architectures"]]
-        except json.JSONDecodeError:
-            # config.json exceeds 1KB; inspect architectures array in the first 1KB.
-            match = re.search(r'"architectures"\s*:\s*\[([^\]]*)\]', head_text, re.DOTALL)
-            if match:
-                architectures = re.findall(r'"([^"]+)"', match.group(1))
-
-        if architectures is None or SUPPORTED_TEXT_ARCH not in architectures:
-            raise ValueError(
-                f"Model at {cfg_file} is not a dense Qwen3 text model: "
-                f"expected architecture {SUPPORTED_TEXT_ARCH!r}, found {architectures!r}."
-            )
-
-        return {
+        result: dict[str, Any] = {
             "status": "verified_local",
             "modality": modality,
-            "arch": SUPPORTED_TEXT_ARCH,
-            "architectures": architectures,
+            "arch": arch,
+            "architectures": architectures or [],
+            "model_type": parsed_cfg.get("model_type"),
             "config_path": str(cfg_file),
+            "warning": warning,
         }
+        return result
 
-    # Remote HF ID: no network call in scaffold; validate basic identifier shape.
     if not model_id or any(ch.isspace() for ch in model_id):
         raise ValueError(f"Invalid model_id: {model_id!r}")
 
+    if not fetch_remote:
+        return {
+            "status": "deferred_remote",
+            "modality": modality,
+            "expected_arch": SUPPORTED_TEXT_ARCH,
+            "model_id": model_id,
+            "warning": None,
+        }
+
+    cfg_file, hf_revision = _fetch_remote_config_json(model_id)
+    parsed_cfg, architectures = _parse_config_json(cfg_file)
+    arch, warning = _classify_text_architectures(architectures, parsed_cfg, model_id)
     return {
-        "status": "deferred_remote",
+        "status": "verified_remote",
         "modality": modality,
-        "expected_arch": SUPPORTED_TEXT_ARCH,
+        "arch": arch,
+        "architectures": architectures or [],
+        "model_type": parsed_cfg.get("model_type"),
         "model_id": model_id,
+        "hf_revision": hf_revision,
+        "config_path": str(cfg_file),
+        "warning": warning,
     }

@@ -1,0 +1,20 @@
+# Exact version pins exported from ~/venvs/unsloth (Python 3.13)
+accelerate==1.14.0
+bitsandbytes==0.50.0
+datasets==4.3.0
+huggingface_hub==1.27.0
+peft==0.20.0
+protobuf==7.35.1
+pydantic==2.13.4
+pytest==9.2.0
+PyYAML==6.0.3
+requests==2.34.2
+safetensors==0.8.0
+sentencepiece==0.2.2
+tokenizers==0.22.2
+torch==2.11.0
+transformers==5.5.0
+trl==0.24.0
+typer==0.27.1
+unsloth==2026.8.12
+unsloth_zoo==2026.8.9

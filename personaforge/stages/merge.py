@@ -1,0 +1,255 @@
+"""Stage 4 (`merge`): 16-bit LoRA merge and chat-template round-trip verification."""
+
+from __future__ import annotations
+
+import gc
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+from personaforge.io import atomic_dir_replace
+from personaforge.manifest import OutputArtifact
+from personaforge.stages.stub import StageContext, StageResult
+
+REQUIRED_MERGED_FILES: tuple[str, ...] = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+)
+REQUIRED_SPECIAL_TOKENS: tuple[str, ...] = (
+    "<|im_start|>",
+    "<|im_end|>",
+)
+
+
+def _append_log(log_path: Path | None, message: str) -> None:
+    if log_path is None:
+        return
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(message.rstrip() + "\n")
+        fh.flush()
+
+
+def verify_merged_artifacts(merged_dir: Path | str) -> list[str]:
+    """Assert required HF config and tokenizer files exist and are non-empty."""
+    root = Path(merged_dir)
+    missing: list[str] = []
+    empty: list[str] = []
+    for filename in REQUIRED_MERGED_FILES:
+        fpath = root / filename
+        if not fpath.is_file():
+            missing.append(filename)
+        elif fpath.stat().st_size == 0:
+            empty.append(filename)
+
+    if missing or empty:
+        parts = []
+        if missing:
+            parts.append(f"missing={missing}")
+        if empty:
+            parts.append(f"empty={empty}")
+        raise FileNotFoundError(
+            f"Merged model directory {root} failed artifact verification ({', '.join(parts)})"
+        )
+    return list(REQUIRED_MERGED_FILES)
+
+
+def capture_special_token_ids(tokenizer: Any) -> dict[str, int]:
+    """Capture ChatML special token IDs from a tokenizer for round-trip preservation checks."""
+    captured: dict[str, int] = {}
+    unk_id = getattr(tokenizer, "unk_token_id", None)
+    for tok in REQUIRED_SPECIAL_TOKENS:
+        tid = tokenizer.convert_tokens_to_ids(tok)
+        if not isinstance(tid, int) or tid < 0 or (unk_id is not None and tid == unk_id):
+            raise ValueError(
+                f"Tokenizer does not map required special token {tok!r} to a valid ID (got {tid!r})"
+            )
+        captured[tok] = tid
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(eos_id, int):
+        captured["eos_token_id"] = eos_id
+    return captured
+
+
+def assert_chat_template_roundtrip(
+    tokenizer: Any,
+    system_prompt: str,
+    *,
+    reference_special_tokens: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Render a 2-turn ChatML probe with ``enable_thinking=False`` and verify invariants.
+
+    Asserts:
+    1. ``<|im_start|>system/user/assistant`` and ``<|im_end|>`` markers appear in strict order.
+    2. ``<think>`` and ``</think>`` are absent.
+    3. Special-token IDs (``<|im_start|>``, ``<|im_end|>``, ``eos_token_id``) are valid and
+       match ``reference_special_tokens`` when supplied.
+    """
+    probe_messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": "Good evening. What do you observe on my boots?"},
+        {"role": "assistant", "content": "Red clay on your boot heel. You walked from Hampstead."},
+        {"role": "user", "content": "And what do you make of the telegram?"},
+    ]
+
+    try:
+        rendered = tokenizer.apply_chat_template(
+            probe_messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    except TypeError:
+        rendered = tokenizer.apply_chat_template(
+            probe_messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+
+    if not isinstance(rendered, str) or not rendered.strip():
+        raise AssertionError("Chat-template round-trip rendered empty output")
+
+    if "<think>" in rendered or "</think>" in rendered:
+        raise AssertionError(
+            "Chat-template round-trip leaked <think> tags despite enable_thinking=False"
+        )
+
+    expected_sequence = [
+        "<|im_start|>system\n",
+        system_prompt,
+        "<|im_end|>",
+        "<|im_start|>user\n",
+        "Good evening. What do you observe on my boots?",
+        "<|im_end|>",
+        "<|im_start|>assistant\n",
+        "Red clay on your boot heel. You walked from Hampstead.",
+        "<|im_end|>",
+        "<|im_start|>user\n",
+        "And what do you make of the telegram?",
+        "<|im_end|>",
+        "<|im_start|>assistant\n",
+    ]
+    cursor = 0
+    for marker in expected_sequence:
+        pos = rendered.find(marker, cursor)
+        if pos == -1:
+            raise AssertionError(
+                f"Chat-template round-trip failed: expected marker {marker!r} "
+                f"after offset {cursor} in rendered template:\n{rendered!r}"
+            )
+        cursor = pos + len(marker)
+
+    current_ids = capture_special_token_ids(tokenizer)
+    if reference_special_tokens is not None:
+        mismatches = {
+            tok: (ref_id, current_ids.get(tok))
+            for tok, ref_id in reference_special_tokens.items()
+            if current_ids.get(tok) != ref_id
+        }
+        if mismatches:
+            raise AssertionError(
+                f"Special-token IDs drifted across merge: {mismatches}"
+            )
+
+    return {
+        "ok": True,
+        "rendered_chars": len(rendered),
+        "special_token_ids": current_ids,
+        "thinking_tags_absent": True,
+    }
+
+
+def run_merge(ctx: StageContext) -> StageResult:
+    """Execute Stage 4 (`merge`): merge adapter to 16-bit HF dir and verify round-trip."""
+    cfg = ctx.config
+    adapter_dir = ctx.run_dir / "adapter"
+    if not adapter_dir.is_dir():
+        raise FileNotFoundError(
+            f"Adapter directory not found at {adapter_dir}; run stage 'train' first."
+        )
+
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
+
+    # Import unsloth FIRST before transformers/torch.
+    import unsloth  # noqa: F401
+    from unsloth import FastLanguageModel
+
+    import torch
+    from transformers import AutoTokenizer
+
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+
+    _append_log(
+        ctx.log_path,
+        f"[merge] loading adapter from {adapter_dir} (gpu={cfg.gpu_id}, "
+        f"max_seq_length={cfg.train.max_seq_length})",
+    )
+
+    merged_tmp_dir = ctx.run_dir / "merged.tmp"
+    if merged_tmp_dir.exists():
+        shutil.rmtree(merged_tmp_dir)
+
+    model = None
+    tokenizer = None
+    try:
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name=str(adapter_dir),
+            max_seq_length=cfg.train.max_seq_length,
+            dtype=torch.bfloat16,
+            load_in_4bit=cfg.train.load_in_4bit,
+        )
+        ref_special_ids = capture_special_token_ids(tokenizer)
+
+        _append_log(ctx.log_path, f"[merge] saving merged_16bit to {merged_tmp_dir}")
+        model.save_pretrained_merged(
+            str(merged_tmp_dir),
+            tokenizer,
+            save_method="merged_16bit",
+        )
+
+        verify_merged_artifacts(merged_tmp_dir)
+        reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
+        template_check = assert_chat_template_roundtrip(
+            reloaded_tokenizer,
+            cfg.system_prompt,
+            reference_special_tokens=ref_special_ids,
+        )
+
+        peak_vram_mib = (
+            round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
+            if torch.cuda.is_available()
+            else 0.0
+        )
+
+        merged_final_dir = atomic_dir_replace(merged_tmp_dir, ctx.run_dir / "merged")
+        _append_log(
+            ctx.log_path,
+            f"[merge] DONE merged_dir={merged_final_dir} peak_vram_mib={peak_vram_mib} "
+            f"special_token_ids={template_check['special_token_ids']}",
+        )
+    except BaseException:
+        if merged_tmp_dir.exists():
+            shutil.rmtree(merged_tmp_dir, ignore_errors=True)
+        raise
+    finally:
+        model = None
+        tokenizer = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    merged_files = sorted(p for p in merged_final_dir.rglob("*") if p.is_file())
+    outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in merged_files]
+    return StageResult(
+        outputs=outputs,
+        telemetry={
+            "save_method": "merged_16bit",
+            "peak_vram_mib": peak_vram_mib,
+            "verified_files": list(REQUIRED_MERGED_FILES),
+            "chat_template_check": template_check,
+            "file_count": len(outputs),
+        },
+    )
