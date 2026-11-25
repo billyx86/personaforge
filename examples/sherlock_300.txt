@@ -1,0 +1,314 @@
+# Authentic Sherlock Holmes spoken dialogue corpus (302 lines)
+# Author: Sir Arthur Conan Doyle (Public Domain, United States)
+# License: Public Domain; sourced from Project Gutenberg plain-text editions
+#   via official PGLAF mirror (https://gutenberg.pglaf.org/):
+#   - The Adventures of Sherlock Holmes (PG #1661): 101 lines
+#   - The Hound of the Baskervilles (PG #2852): 24 lines
+#   - The Memoirs of Sherlock Holmes (PG #834): 56 lines
+#   - The Return of Sherlock Holmes (PG #108): 76 lines
+#   - The Sign of the Four (PG #2097): 30 lines
+#   - A Study in Scarlet (PG #244): 15 lines
+# Extraction: strictly Holmes-attributed spoken lines only (explicit non-quoted
+#   Holmes speech tags; >=8 words, 40-280 chars; PG italic underscores stripped).
+Peculiar—that is the very word. It is not an English paper at all. Hold it up to the light.
+Pray take a seat. This is my friend and colleague, Dr. Watson, who is occasionally good enough to help me in my cases. Whom have I the honour to address?
+Why, indeed? Your Majesty had not spoken before I was aware that I was addressing Wilhelm Gottsreich Sigismond von Ormstein, Grand Duke of Cassel-Felstein, and hereditary King of Bohemia.
+Oh, then we have three days yet. That is very fortunate, as I have one or two matters of importance to look into just at present. Your Majesty will, of course, stay in London for the present?
+I’ve heard that voice before. Now, I wonder who the deuce that could have been.
+From what I have seen of the lady, she seems, indeed, to be on a very different level to your Majesty. I am sorry that I have not been able to bring your Majesty’s business to a more successful conclusion.
+Your Majesty has something which I should value even more highly.
+I begin to think, Watson, that I make a mistake in explaining. ‘Omne ignotum pro magnifico,’ you know, and my poor little reputation, such as it is, will suffer shipwreck if I am so candid. Can you not find the advertisement, Mr. Wilson?
+What is the name of this obliging youth?
+Your experience has been a most entertaining one. Pray continue your very interesting statement.
+No, no. I really wouldn’t miss your case for the world. It is most refreshingly unusual. But there is, if you will excuse my saying so, something just a little funny about it. Pray what steps did you take when you found the card upon the door?
+And you did very wisely. Your case is an exceedingly remarkable one, and I shall be happy to look into it. From what you have told me I think that it is possible that graver issues hang from it than might at first sight appear.
+Well, Watson, what do you make of it all?
+As a rule, the more bizarre a thing is the less mysterious it proves to be. It is your commonplace, featureless crimes which are really puzzling, just as a commonplace face is the most difficult to identify. But I must be prompt over this matter.
+Thank you, I only wished to ask you how you would go from here to the Strand.
+Smart fellow, that. He is, in my judgment, the fourth smartest man in London, and for daring I am not sure that he has not a claim to be third. I have known something of him before.
+Ha! Our party is complete. Watson, I think you know Mr. Jones, of Scotland Yard? Let me introduce you to Mr. Merryweather, who is to be our companion in to-night’s adventure.
+I must really ask you to be a little more quiet! You have already imperilled the whole success of our expedition. Might I beg that you would have the goodness to sit down upon one of those boxes, and not to interfere?
+Which were very well justified. And now it is time that we arranged our little plans. I expect that within an hour matters will come to a head. In the meantime Mr. Merryweather, we must put the screen over that dark lantern.
+They have but one retreat. That is back through the house into Saxe-Coburg Square. I hope that you have done what I asked you, Jones?
+It’s no use, John Clay. You have no chance at all.
+There are three men waiting for him at the door.
+And I you. Your red-headed idea was very new and effective.
+Never mind, it is my business to know things. Perhaps I have trained myself to see what others overlook. If not, why should you come to consult me?
+Why did you come away to consult me in such a hurry?
+Your father, your stepfather, surely, since the name is different.
+You interest me extremely. And since you draw so large a sum as a hundred a year, with what you earn into the bargain, you no doubt travel a little and indulge yourself in every way. I believe that a single lady can get on very nicely upon an income of about £ 60.
+You have made your position very clear to me. This is my friend, Dr. Watson, before whom you can speak as freely as before myself. Kindly tell us now all about your connection with Mr. Hosmer Angel.
+I suppose, that when Mr. Windibank came back from France he was very annoyed at your having gone to the ball.
+It was most suggestive. It has long been an axiom of mine that the little things are infinitely the most important. Can you remember any other little things about Mr. Hosmer Angel?
+It seems to me that you have been very shamefully treated.
+This is the girl’s stepfather, Mr. James Windibank. He has written to me to say that he would be here at six. Come in!
+Good-evening, Mr. James Windibank. I think that this typewritten letter is from you, in which you made an appointment with me for six o’clock?
+On the contrary, I have every reason to believe that I will succeed in discovering Mr. Hosmer Angel.
+Certainly. I let you know, then, that I have caught him!
+Oh, it won’t do—really it won’t. There is no possible getting out of it, Mr. Windibank. It is quite too transparent, and it was a very bad compliment when you said that it was impossible for me to solve so simple a question. That’s right! Sit down and let us talk it over.
+There’s a cold-blooded scoundrel! That fellow will rise from crime to crime until he does something very bad, and ends on a gallows. The case has, in some respects, been not entirely devoid of interest.
+It was very nice and complimentary of you. It is entirely a question of barometric pressure.
+And your father? Was he in favour of such a union?
+I think that I see my way to clearing James McCarthy. Have you an order to see him in prison?
+You are right, you do find it very hard to tackle the facts.
+Well, moonshine is a brighter thing than fog. But I am very much mistaken if this is not Hatherley Farm upon the left.
+Nous verrons. You work your own method, and I shall work mine. I shall be busy this afternoon, and shall probably return to London by the evening train.
+All right. I have given you the chance. Here are your lodgings. Good-bye. I shall drop you a line before I leave.
+Pray sit down on the sofa. You had my note?
+Yes. It is so. I know all about McCarthy.
+Well, it is not for me to judge you. I pray that we may never be exposed to such a temptation.
+Give me your coat and umbrella. They may rest here on the hook and will be dry presently. You have come up from the south-west, I see.
+You fill me with interest. Pray give us the essential facts from the commencement, and I can afterwards question you as to those details which seem to me to be most important.
+One moment, your statement is, I foresee, one of the most remarkable to which I have ever listened. Let me have the date of the reception by your uncle of the letter, and the date of his supposed suicide.
+Tut! tut! You must act, man, or you are lost. Nothing but energy can save you. This is no time for despair.
+Thank you! And now you must on no account lose another instant. We cannot spare time even to discuss what you have told me. You must get home instantly and act.
+Now, Watson. You’ll come with me, won’t you?
+Coarse writing. Surely this is not your husband’s writing, madam.
+It has been in some points a singular case. I confess that I have been as blind as a mole, but it is better to learn wisdom late than never to learn it at all.
+He certainly needs a wash. I had an idea that he might, and I took the liberty of bringing the tools with me.
+No crime, but a very great error has been committed. You would have done better to have trusted your wife.
+That was it, I have no doubt of it. But have you never been prosecuted for begging?
+We have retained these things for some days, because we expected to see an advertisement from you giving your address. I am at a loss to know now why you did not advertise.
+So much for Mr. Henry Baker. It is quite certain that he knows nothing whatever about the matter. Are you hungry, Watson?
+Well, I have no connection with any other people who have been making inquiries. If you won’t tell us the bet is off, that is all. But I’m always ready to back my opinion on a matter of fowls, and I have a fiver on it that the bird I ate is country bred.
+Ha! this may save us a visit to Brixton Road. Come with me, and we will see what is to be made of this fellow.
+You will excuse me, but I could not help overhearing the questions which you put to the salesman just now. I think that I could be of assistance to you.
+No, no; the real name. It is always awkward doing business with an alias.
+Here we are! The fire looks very seasonable in this weather. You look cold, Mr. Ryder. Pray take the basket-chair. I will just put on my slippers before we settle this little matter of yours. Now, then! You want to know what became of those geese?
+The game’s up, Ryder. Hold up, man, or you’ll be into the fire! Give him an arm back into his chair, Watson. He’s not got blood enough to go in for felony with impunity. Give him a dash of brandy. So! Now he looks a little more human. What a shrimp it is, to be sure!
+Get back into your chair! It is very well to cringe and crawl now, but you thought little enough of this poor Horner in the dock for a crime of which he knew nothing.
+Indeed. Was it your custom always to lock yourselves in at night?
+One moment, are you sure about this whistle and metallic sound? Could you swear to it?
+And what do you think of it all, Watson?
+It is a little cold for the time of the year.
+He seems a very amiable person. I am not quite so bulky, but if he had remained I might have shown him that my grip was not much more feeble than his own.
+There is some building going on there, that is where we are going.
+And the lady, I fancy, is Miss Stoner. Yes, I think we had better do as you suggest.
+I thought it as well, that this fellow should think we had come here as architects, or on some definite business. It may stop his gossip. Good-afternoon, Miss Stoner. You see that we have been as good as our word.
+We have had the pleasure of making the Doctor’s acquaintance.
+Very strange! There are one or two very singular points about this room. For example, what a fool a builder must be to open a ventilator into another room, when, with the same trouble, he might have communicated with the outside air!
+Done about the same time as the bell-rope?
+Do you know, Watson, I have really some scruples as to taking you to-night. There is a distinct element of danger.
+That is our signal, it comes from the middle window.
+It means that it is all over. And perhaps, after all, it is for the best. Take your pistol, and we will enter Dr. Roylott’s room.
+None at all. They are coiners on a large scale, and have used the machine to form the amalgam which has taken the place of silver.
+Experience. Indirectly it may be of value, you know; you have only to put it into words to gain the reputation of being excellent company for the remainder of your existence.
+It is dated from Grosvenor Mansions, written with a quill pen, and the noble lord has had the misfortune to get a smear of ink upon the outer side of his right little finger.
+Good-day, Lord St. Simon. Pray take the basket-chair. This is my friend and colleague, Dr. Watson. Draw up a little to the fire, and we will talk this matter over.
+You can understand, that I extend to the affairs of my other clients the same secrecy which I promise to you in yours.
+Well, certainly that is also a conceivable hypothesis. And now, Lord St. Simon, I think that I have nearly all my data. May I ask whether you were seated at the breakfast-table so that you could see out of the window?
+I had hoped, that you would have joined us in a friendly supper.
+Pray compose yourself, sir, and let me have a clear account of who you are and what it is that has befallen you.
+It is our task to find that out, so now, if you please, Mr. Holder, we will set off for Streatham together, and devote an hour to glancing a little more closely into details.
+I fully share your opinion, and I trust, with you, that we may prove it. I believe I have the honour of addressing Miss Mary Holder. Might I ask you a question or two?
+He stood, to the left of the door—that is to say, farther up the path than is necessary to reach the door?
+Now, Mr. Holder, here is the corner which corresponds to that which has been so unfortunately lost. Might I beg that you will break it off.
+I think that we may safely say, that she is wherever Sir George Burnwell is. It is equally certain, too, that whatever her sins are, they will soon receive a more than sufficient punishment.
+Well, Miss Hunter, if your mind is made up, that settles the question.
+And she would need to be. I am much mistaken if we do not hear from her before many days are past.
+Pray continue. Your narrative promises to be a most interesting one.
+You have done well indeed! Now lead the way, and we shall soon see the end of this black business.
+There has been some villainy here, this beauty has guessed Miss Hunter’s intentions and has carried his victim off.
+Ha! It is clear that Mrs. Toller knows more about this matter than anyone else.
+Ah, I think that what you have been good enough to tell us makes the matter fairly clear, and that I can deduce all that remains. Mr. Rucastle then, I presume, took to this system of imprisonment?
+Indeed, sir! May I inquire who has the honour to be the first?
+Just a little. I think, Dr. Mortimer, you would do wisely if without more ado you would kindly tell me plainly what the exact nature of the problem is in which you demand my assistance.
+Who knew that you were going to the Northumberland Hotel?
+What do you think of that, Watson? Don’t you think that is an admirable sentiment?
+Exactly, however foolish the incident may seem. You have lost one of your boots, you say?
+Your request is a very reasonable one. Dr. Mortimer, I think you could not do better than to tell your story as you told it to us.
+And also, that someone is not ill-disposed towards you, since they warn you of danger.
+There now! Was ever such bad luck and such bad management, too? Watson, Watson, if you are an honest man you will record this also and set it against my successes!
+There is no object in our following them. The shadow has departed and will not return. We must see what further cards we have in our hands and play them with decision. Could you swear to that man’s face within the cab?
+Let me have the Hotel Directory. Thank you! Now, Cartwright, there are the names of twenty-three hotels here, all in the immediate neighbourhood of Charing Cross. Do you see?
+Have you any objection to my looking at your register?
+Surely that must be the same Johnson whom I used to know. A lawyer, is he not, grey-headed, and walks with a limp?
+Did Barrymore profit at all by Sir Charles’s will?
+And you will report very carefully to me. When a crisis comes, as it will do, I will direct how you shall act. I suppose that by Saturday all might be ready?
+I have nothing in the world against you, my good man. On the contrary, I have half a sovereign for you if you will give me a clear answer to my questions.
+It was imprudent, all the same. I beg, Sir Henry, that you will not go about alone. Some great misfortune will befall you if you do. Did you get your other boot?
+The hound! Come, Watson, come! Great heavens, if we are too late!
+I have no doubt that you would have had a more lively evening. By the way, I don’t suppose you appreciate that we have been mourning over you as having broken your neck?
+Dear me! he seems a quiet, meek-mannered man enough, but I dare say that there was a lurking devil in his eyes. I had pictured him as a more robust and ruffianly person.
+You say, Watson, that the lady is not there?
+We are going too far. We dare not take the chance of his being overtaken before he can reach us. At all costs we must hold our ground where we are. Thank God, I think that I hear him coming.
+It’s dead, whatever it is. We’ve laid the family ghost once and forever.
+The brute! Here, Lestrade, your brandy-bottle! Put her in the chair! She has fainted from ill-usage and exhaustion.
+You bear him no good will, madam. Tell us then where we shall find him. If you have ever aided him in evil, help us now and so atone.
+It is more than possible; it is probable. In that case one of the main points in favour of the accused disappears.
+This is a very singular knife. I presume, as I see blood-stains upon it, that it is the one which was found in the dead man’s grasp. Watson, this knife is surely in your line?
+Madam Derbyshire had somewhat expensive tastes. Twenty-two guineas is rather heavy for a single costume. However there appears to be nothing more to learn, and we may now go down to the scene of the crime.
+Surely I met you in Plymouth at a garden-party some little time ago, Mrs. Straker?
+There was no wind that night, I understand.
+Indeed! I should not have the impertinence to do it again after what you say. But I should like to take a little walk over the moor before it grows dark, that I may know my ground to-morrow, and I think that I shall put this horseshoe into my pocket for luck.
+Certainly not. I should let the name stand.
+See the value of imagination. It is the one quality which Gregory lacks. We imagined what might have happened, acted upon the supposition, and find ourselves justified. Let us proceed.
+One for you, Watson. You have saved us a long walk, which would have brought us back on our own traces. Let us follow the return track.
+I only wished to ask a question. Should I be too early to see your master, Mr. Silas Brown, if I were to call at five o’clock to-morrow morning?
+Ten minutes’ talk with you, my good sir.
+A more perfect compound of the bully, coward, and sneak than Master Silas Brown I have seldom met with.
+My friend and I return to town by the night-express. We have had a charming little breath of your beautiful Dartmoor air.
+I suppose that you would know him when you saw him?
+Quite so, madam. I have no doubt that you have been annoyed more than enough already over this business.
+We shall look in on our way to the train.
+Thank you, Miss Cushing. Your sister Sarah lives, I think you said, at New Street Wallington? Good-bye, and I am very sorry that you should have been troubled over a case with which, as you say, you have nothing whatever to do.
+This is Grosvenor mixture at eightpence an ounce. As he might get an excellent smoke for half the price, he has no need to practise economy.
+I can see that you have not slept for a night or two. That tries a man’s nerves more than work, and more even than pleasure. May I ask how I can help you?
+Kindly let me have the facts, Mr. Munro.
+Ha! Nothing could be better. I perceive that you have been unwell lately. Summer colds are always a little trying.
+Pooh! All that is clear enough. It is this last sudden move.
+If it’s a local villain there should not be much difficulty in running him down. All right, Watson, I don’t intend to meddle.
+This writing is of extraordinary interest. These are much deeper waters than I had thought.
+Excellent! You’ve seen the postman. It is a pleasure to work with you. Well, here is the lodge, and if you will come up, Colonel, I will show you the scene of the crime.
+There are some very singular points here. Is it not extraordinary that a burglar—and a burglar who had had some previous experience—should deliberately break into a house at a time when he could see from the lights that two of the family were still afoot?
+Keep that, you will find it useful at the trial. But this is what we really wanted.
+I wished Mr. Acton to be present while I demonstrated this small matter to you, for it is natural that he should take a keen interest in the details. I am afraid, my dear Colonel, that you must regret the hour that you took in such a stormy petrel as I am.
+Good, Simpson! Come along, Watson. This is the house.
+Mr. Henry Wood, late of India, I believe. I’ve come over this little matter of Colonel Barclay’s death.
+Oh, remarkably superficial. Come, Watson, I don’t think we shall be wanted in Aldershot any more.
+Hum! A doctor’s—general practitioner, I perceive. Not been long in practice, but has had a good deal to do. Come to consult us, I fancy! Lucky we came back!
+Good-evening, doctor. I am glad to see that you have only been waiting a very few minutes.
+Quite so. Who are these two men Mr. Blessington, and why do they wish to molest you?
+Good-morning, Lanner, you won’t think me an intruder, I am sure. Have you heard of the events which led up to this affair?
+That must have saved them trouble. Yes, the actual facts are very plain, and I shall be surprised if by the afternoon I cannot give you the reasons for them as well. I will take this photograph of Blessington, which I see upon the mantelpiece, as it may help me in my inquiries.
+Surely, it is not hard to say that a man with that bearing, expression of authority, and sunbaked skin, is a soldier, is more than a private, and is not long from India.
+Excellent, Watson! I really fancy that you are not far from the truth. You see that we hold all the cards, and we have only to fear some sudden act of violence on their part. If they give us time we must have them.
+We have had no details yet. I perceive that you are not yourself a member of the family.
+Excuse me an instant. Were you alone during this conversation?
+Your advice is very excellent, Miss Harrison. I think, Watson, we cannot do better. Do not allow yourself to indulge in false hopes, Mr. Phelps. The affair is a very tangled one.
+Well, that was reasonable and considerate. Come, Watson, for we have a good day’s work before us in town.
+I did not say so. And now, Lord Holdhurst, we have already taken up too much of your valuable time, and we shall wish you good-day.
+My report, as I expected, is a negative one. I have seen Forbes, and I have seen your uncle, and I have set one or two trains of inquiry upon foot which may lead to something.
+This is most interesting. Pray what did you do then?
+You have certainly had your share. Do you think you could walk round the house with me?
+I am afraid not. I think I must ask you to remain sitting exactly where you are.
+Miss Harrison, you must stay where you are all day. Let nothing prevent you from staying where you are all day. It is of the utmost importance.
+I hardly expect to go back to Briarbrae.
+Mrs. Hudson has risen to the occasion. Her cuisine is a little limited, but she has as good an idea of breakfast as a Scotch-woman. What have you here, Watson?
+Well, then, I suppose that you have no objection to helping me?
+There! there! It was too bad to spring it on you like this, but Watson here will tell you that I never can resist a touch of the dramatic.
+Well, my own was at stake, you know. I assure you it is just as hateful to me to fail in a case as it can be to you to blunder over a commission.
+It may be so. I can only say for certain that Mr. Joseph Harrison is a gentleman to whose mercy I should be extremely unwilling to trust.
+With all our precautions, you see that we have cut it rather fine.
+There he goes. There are limits, you see, to our friend’s intelligence. It would have been a coup-de-maître had he deduced what I would deduce and acted accordingly.
+Ah, Colonel! ‘Journeys end in lovers’ meetings,’ as the old play says. I don’t think I have had the pleasure of seeing you since you favoured me with those attentions as I lay on the ledge above the Reichenbach Fall.
+I have not introduced you yet. This, gentlemen, is Colonel Sebastian Moran, once of Her Majesty’s Indian Army, and the best heavy-game shot that our Eastern Empire has ever produced. I believe I am correct Colonel, in saying that your bag of tigers still remains unrivalled?
+I hope you observed all precautions, Mrs. Hudson?
+Arrest you! This is really most grati—most interesting. On what charge do you expect to be arrested?
+We must use what time we have. Watson, would you have the kindness to take the paper and to read the paragraph in question?
+One moment, Lestrade. Half an hour more or less can make no difference to you, and the gentleman was about to give us an account of this very interesting affair, which might aid us in clearing it up.
+Oh, yes, no doubt that is what I must have meant.
+You certainly have the air of something unusual having occurred.
+Excellent! May I ask if they are all large, able-bodied men with powerful voices?
+Perhaps I can help you to see that and one or two other things as well. Kindly summon your men, and I will try.
+Capital! Watson, a bucket of water over the straw. That will do! Lestrade, allow me to present you with your principal missing witness, Mr. Jonas Oldacre.
+There’s the advantage of being a builder. He was able to fix up his own little hiding-place without any confederate—save, of course, that precious housekeeper of his, whom I should lose no time in adding to your bag, Lestrade.
+And you’ll probably find that your creditors will impound the banking account of Mr. Cornelius.
+It is certainly rather a curious production. At first sight it would appear to be some childish prank. It consists of a number of absurd little figures dancing across the paper upon which they are drawn. Why should you attribute any importance to so grotesque an object?
+Tell me, was this a mere addition to the first or did it appear to be entirely separate?
+I fear it is too deep a case for such simple remedies. How long can you stay in London?
+So it would seem. Perhaps you can account also for the bullet which has so obviously struck the edge of the window?
+I think, gentlemen, that we had best take up our position behind the door. Every precaution is necessary when dealing with such a fellow. You will need your handcuffs, Inspector. You can leave the talking to me.
+It is part of the settled order of Nature that such a girl should have followers, but for choice not on bicycles in lonely country roads. Some secretive lover, beyond all doubt. But there are curious and suggestive details about the case, Watson.
+Too late, Watson, too late! Fool that I was not to allow for that earlier train! It’s abduction, Watson—abduction! Murder! Heaven knows what! Block the road! Stop the horse! That’s right. Now, jump in, and let us see if I can repair the consequences of my own blunder.
+You need not concern yourself about that. There are two very good reasons why she should, under no circumstances, be his wife. In the first place, we are very safe in questioning Mr. Williamson’s right to solemnize a marriage.
+Hum! I think I see how things worked, and I can understand how this message would, as you say, bring them to a head. But while you wait, you might tell me what you can.
+Return ticket from Mackleton, in the north of England. It is not twelve o’clock yet. He has certainly been an early starter.
+Hardly that, Doctor, hardly that. This northern air is invigorating and pleasant, so I propose to spend a few days upon your moors, and to occupy my mind as best I may. Whether I have the shelter of your roof or of the village inn is, of course, for you to decide.
+It will probably be necessary for me to see you at the Hall. I would only ask you now, sir, whether you have formed any explanation in your own mind as to the mysterious disappearance of your son?
+Well, well! A good cyclist does not need a high road. The moor is intersected with paths, and the moon was at the full. Halloa! what is this?
+Check number one. There is another morass down yonder, and a narrow neck between. Halloa! halloa! halloa! what have we here?
+Here is Herr Heidegger, sure enough! My reasoning seems to have been pretty sound, Watson.
+Thank you. We’ll have some food first. Then you can bring round the bicycle.
+Well, well, we’ll talk about it when we’ve had something to eat.
+Why, Mr. Reuben Hayes, one might think that you were afraid of our finding something out.
+All right, Mr. Hayes, no harm meant. We have been having a look at your horses, but I think I’ll walk, after all. It’s not far, I believe.
+The Duke’s secretary! Come, Watson, let us see what he does.
+It seems to be a curious class of custom that is done by the Fighting Cock.
+Yes, I think that both inferences are permissible. Was there any other spirit but rum in the room?
+For all that, its presence has some significance. However, let us hear some more about the objects which do seem to you to bear upon the case.
+You really think that your solution must be correct?
+Well, well. We all learn by experience, and your lesson this time is that you should never lose sight of the alternative. You were so absorbed in young Neligan that you could not spare a thought to Patrick Cairns, the true murderer of Peter Carey.
+Not at all. Let us hear what you have to say.
+The worst man in London. Is anything on the back of the card?
+What I say is true. The money cannot be found. Surely it is better for you to take the substantial sum which I offer than to ruin this woman’s career, which can profit you in no way?
+That’s his bedroom. This door opens straight into the study. It would suit us best, but it is bolted as well as locked, and we should make too much noise getting in. Come round here. There’s a greenhouse which opens into the drawing-room.
+They are singular, not to say grotesque. May I ask whether the two busts smashed in Dr. Barnicot’s rooms were the exact duplicates of the one which was destroyed in Morse Hudson’s shop?
+That won’t do, my dear Watson, for no amount of idée fixe would enable your interesting monomaniac to find out where these busts were situated.
+Thank you. I don’t think that I need intrude upon your time and patience any more.
+I fear that you’ll have a long wait. We may thank our stars that it is not raining. I don’t think we can even venture to smoke to pass the time. However, it’s a two to one chance that we get something to pay us for our trouble.
+I shall be happy to look into it and to give you such advice as I can. The case is not entirely devoid of interest. Had anyone visited you in your room after the papers came to you?
+Dear me! Well, if there is nothing to be learned here, we had best go inside.
+I understand, that you left your key in the door?
+Thank you, that will do. Oh, one more word. You have not mentioned to any of the three gentlemen whom you attend that anything is amiss?
+Your three birds are all in their nests. Halloa! What’s that? One of them seems restless enough.
+I should like to have a peep at each of them. Is it possible?
+That is very important. And now, Mr. Soames, I wish you good-night.
+Well, Watson, what do you think of it? Quite a little parlour game—sort of three-card trick, is it not? There are your three men. It must be one of them. You take your choice. Which is yours?
+You will kindly close the door. Now, Bannister, will you please tell us the truth about yesterday’s incident?
+It is only a suggestion. I frankly admit that I am unable to prove it. But it seems probable enough, since the moment that Mr. Soames’s back was turned, you released the man who was hiding in that bedroom.
+No, but you have now. Now, sir, you must see that after Bannister’s words your position is hopeless, and that your only chance lies in a frank confession.
+No, indeed. Well, Soames, I think we have cleared your little problem up, and our breakfast awaits us at home. Come, Watson! As to you, sir, I trust that a bright future awaits you in Rhodesia. For once you have fallen low. Let us see, in the future, how high you can rise.
+One moment. Where does this path lead to?
+Yes, yes: someone has passed along. Our lady must have picked her steps carefully, must she not, since on the one side she would leave a track on the path, and on the other an even clearer one on the soft bed?
+Madam, I am sure that it is the truth. I fear that you are far from well.
+Exactly! Exactly! The secretary came back, and told his employer of the woman he had met. Then, in his last breath, he tried to send a message that it was she—the she whom he had just discussed with him.
+Let me see. You are the day porter, are you not?
+That is unnecessary. The paper is thin, and the reverse will give the message. Here it is.
+It’s worth trying, Watson. Of course, with a warrant we could demand to see the counterfoils, but we have not reached that stage yet. I don’t suppose they remember faces in so busy a place. Let us venture it.
+It’s been out three hours, started at half-past six, and here it is back again. That gives a radius of ten or twelve miles, and he does it once, or sometimes twice, a day.
+An outspoken, honest antagonist is the doctor. Well, well, he excites my curiosity, and I must really know before I leave him.
+Then our friend Overton’s forebodings have been justified. Personally I am in agreement with Dr. Armstrong, and football does not come within my horizon. Early to bed to-night, Watson, for I foresee that to-morrow may be an eventful day.
+By Jove, the doctor is coming back! That settles it. We are bound to see what it means before he comes.
+I will not impose any further tax upon Lady Brackenstall’s patience and time. Before I go into the dining-room, I should like to hear your experience.
+No, I will not cause you any unnecessary trouble, Lady Brackenstall, and my whole desire is to make things easy for you, for I am convinced that you are a much-tried woman. If you will treat me as a friend and trust me, you may find that I will justify your trust.
+I fear, sir, that, interesting and indeed essential as these details are, my inquiries must go more to the root of things. What was the letter?
+Now, Watson, the fair sex is your department. What was the fair lady’s game? What did she really want?
+Very good. Come, Watson, I think that we have more important work elsewhere.
+How can we return it? Quick, quick, we must think of some way! Where is the despatch-box?
+Now we are ready for him. We have still ten minutes. I am going far to screen you, Lady Hilda. In return you will spend the time in telling me frankly the real meaning of this extraordinary affair.
+You must not be later. There is one other point, however. Is this handwriting the same as that upon the pearl-box addresses?
+For my part, whatever you may choose to say will go no further.
+Oh, yes you do, McMurdo. I don’t think you can have forgotten me. Don’t you remember the amateur who fought three rounds with you at Alison’s rooms on the night of your benefit four years back?
+You see, Watson, if all else fails me I have still one of the scientific professions open to me. Our friend won’t keep us out in the cold now, I am sure.
+Does he always guard the premises in this way?
+None. But I see the glint of a light in that little window beside the door.
+And from the same cause. These are the traces of the treasure-seekers. You must remember that they were six years looking for it. No wonder that the grounds look like a gravel-pit.
+You have no reason for fear, Mr. Sholto. Take my advice, and drive down to the station to report this matter to the police. Offer to assist them in every way. We shall wait here until your return.
+Now, Watson, we have half an hour to ourselves. Let us make good use of it. My case is, as I have told you, almost complete; but we must not err on the side of over-confidence. Simple as the case seems now, there may be something deeper underlying it.
+Before they come, just put your hand here on this poor fellow’s arm, and here on his leg. What do you feel?
+I think you must recollect me, Mr. Athelney Jones.
+Oh, this is hardly a case for me to theorise over.
+He can find something. He has occasional glimmerings of reason. Il n’y a pas des sots si incommodes que ceux qui ont de l’esprit!
+Don’t trouble yourself about it, Mr. Sholto. I think that I can engage to clear you of the charge.
+He acted according to his lights. If you consider how much creasote is carted about London in one day, it is no great wonder that our trail should have been crossed. It is much used now, especially for the seasoning of wood. Poor Toby is not to blame.
+We are out of luck. They have taken to a boat here.
+Dear little chap! What a rosy-cheeked young rascal! Now, Jack, is there anything you would like?
+Away, is he? I am sorry for that, for I wanted to speak to Mr. Smith.
+The main thing with people of that sort, is never to let them think that their information can be of the slightest importance to you. If you do, they will instantly shut up like an oyster. If you listen to them under protest, as it were, you are very likely to get what you want.
+Isn’t it gorgeous! What do you think of it?
+I would not tell them too much. Women are never to be entirely trusted,—not the best of them.
+And there is the Aurora, and going like the devil! Full speed ahead, engineer. Make after that launch with the yellow light. By heaven, I shall never forgive myself if she proves to have the heels of us!
+We must catch her! Heap it on, stokers! Make her do all she can! If we burn the boat we must have them!
+Pile it on, men, pile it on! Get every pound of steam you can.
+See here. We were hardly quick enough with our pistols.
+Well, Jonathan Small, I am sorry that it has come to this.
+Have a cigar, and you had best take a pull out of my flask, for you are very wet. How could you expect so small and weak a man as this black fellow to overpower Mr. Sholto and hold him while you were climbing the rope?
+All is well that ends well. But I certainly did not know that the Aurora was such a clipper.
+You forget that we know nothing of all this. We have not heard your story, and we cannot tell how far justice may originally have been on your side.
+Ah, of course. I had not thought of that.
+You would lose your money. As for the article, I wrote it myself.
+Commonplace. I said just now that there were no criminals. It appears that I am wrong—look at this!
+You’re sure it doesn’t simplify them? There’s nothing to be learned by staring at it. What did you find in his pockets?
+The blundering fool. Just to think of his having such an incomparable bit of good luck, and not taking advantage of it.
+You do me too much honour. Let us hear how you arrived at this most gratifying result.
+Yes, by John Underwood and Sons, 129, Camberwell Road.
+Well done! Really, Gregson, you are getting along. We shall make something of you yet.
+We have been hearing Gregson’s view of the matter. Would you mind letting us know what you have seen and done?
+They would be likely to agree on some meeting-place beforehand.
+Give them here. Now, Doctor, are those ordinary pills?
+Precisely so. Now would you mind going down and fetching that poor little devil of a terrier which has been bad so long, and which the landlady wanted you to put out of its pain yesterday.
+I will now cut one of these pills in two. One half we return into the box for future purposes. The other half I will place in this wine glass, in which is a teaspoonful of water. You perceive that our friend, the Doctor, is right, and that it readily dissolves.
+Very good, very good. The cabman may as well help me with my boxes. Just ask him to step up, Wiggins.
+Gregson and Lestrade will be wild about his death. Where will their grand advertisement be now?
+Didn’t I tell you so when we started? That’s the result of all our Study in Scarlet: to get them a testimonial!
