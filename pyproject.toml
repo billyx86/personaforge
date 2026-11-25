@@ -17,17 +17,23 @@ dependencies = [
 
 [project.optional-dependencies]
 train = [
-    "unsloth",
-    "transformers",
-    "peft",
-    "trl",
-    "datasets",
-    "accelerate",
-    "torch",
-    "bitsandbytes",
+    "unsloth==2026.8.12",
+    "unsloth_zoo==2026.8.9",
+    "transformers==5.5.0",
+    "peft==0.20.0",
+    "trl==0.24.0",
+    "datasets==4.3.0",
+    "accelerate==1.14.0",
+    "bitsandbytes==0.50.0",
+    "torch==2.11.0",
+    "huggingface_hub==1.27.0",
+    "safetensors==0.8.0",
+    "tokenizers==0.22.2",
+    "sentencepiece==0.2.2",
+    "protobuf==7.35.1",
 ]
 dev = [
-    "pytest>=8.0",
+    "pytest==9.2.0",
 ]
 
 [project.scripts]
