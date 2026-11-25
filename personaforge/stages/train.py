@@ -1,14 +1,17 @@
-"""Stage 3 (`train`): single-GPU QLoRA/LoRA fine-tuning via unsloth + TRL SFTTrainer."""
+"""Stage 3 (`train`): single-GPU unsloth QLoRA or CPU transformers+PEFT LoRA SFT."""
 
 from __future__ import annotations
 
 import gc
 import importlib.metadata
+import json
 import os
+import resource
 import shutil
 from pathlib import Path
 from typing import Any
 
+from personaforge.device import resolve_backend
 from personaforge.io import atomic_dir_replace, atomic_write_json
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -59,8 +62,27 @@ def _extract_epoch_history(log_history: list[dict[str, Any]]) -> list[dict[str, 
     return summary
 
 
+def _load_sft_jsonl(path: Path) -> Any:
+    """Load SFT JSONL into a ``datasets.Dataset`` containing the ``text`` field."""
+    from datasets import Dataset
+
+    rows: list[dict[str, str]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip():
+            continue
+        obj = json.loads(raw)
+        if "text" in obj and isinstance(obj["text"], str):
+            rows.append({"text": obj["text"]})
+    return Dataset.from_list(rows)
+
+
+def _peak_ram_mib() -> float:
+    """Return process peak resident set size in MiB (Linux ru_maxrss is in KiB)."""
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+
+
 def run_train(ctx: StageContext) -> StageResult:
-    """Execute Stage 3 (`train`): single-GPU unsloth QLoRA SFT with assistant-only loss."""
+    """Execute Stage 3 (`train`): unsloth QLoRA on CUDA or transformers+PEFT LoRA on CPU."""
     cfg = ctx.config
     data_dir = ctx.run_dir / "data"
     train_sft_path = data_dir / "train_sft.jsonl"
@@ -71,56 +93,110 @@ def run_train(ctx: StageContext) -> StageResult:
             f"Missing training dataset {train_sft_path}; run stage 'synth' first."
         )
 
-    # Single GPU only (NO DDP); set before importing unsloth/torch.
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
-
-    # Import unsloth FIRST before transformers/trl/peft per TASK.md.
-    import unsloth  # noqa: F401
-    from unsloth import FastLanguageModel
-    from unsloth.chat_templates import train_on_responses_only
-
-    import torch
-    from datasets import load_dataset
-    from trl import SFTConfig, SFTTrainer
-
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "Stage 'train' requires an NVIDIA CUDA GPU for unsloth QLoRA fine-tuning, "
-            "but torch.cuda.is_available() is False."
-        )
-
-    torch.cuda.reset_peak_memory_stats()
-    gpu_name = torch.cuda.get_device_name(0)
-
+    backend_info = resolve_backend(
+        explicit=ctx.backend or cfg.backend,
+        gpu_id=cfg.gpu_id,
+        log_path=ctx.log_path,
+    )
+    chosen_backend = backend_info["backend"]
     _append_log(
         ctx.log_path,
-        f"[train] starting single-GPU QLoRA on gpu={cfg.gpu_id} ({gpu_name}) "
-        f"model={cfg.model_id} load_in_4bit={cfg.train.load_in_4bit} "
-        f"epochs={cfg.train.epochs} max_steps={cfg.train.max_steps}",
+        f"[train] resolved backend={chosen_backend} "
+        f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
     )
 
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=cfg.model_id,
-        max_seq_length=cfg.train.max_seq_length,
-        dtype=torch.bfloat16,
-        load_in_4bit=cfg.train.load_in_4bit,
-    )
-    model = FastLanguageModel.get_peft_model(
-        model,
-        r=cfg.train.lora_r,
-        target_modules=list(LORA_TARGET_MODULES),
-        lora_alpha=cfg.train.lora_alpha,
-        lora_dropout=cfg.train.lora_dropout,
-        bias="none",
-        use_gradient_checkpointing="unsloth",
-        random_state=cfg.seed,
-        max_seq_length=cfg.train.max_seq_length,
-    )
+    use_cuda = chosen_backend == "cuda"
+    train_on_responses_only = None
 
-    train_ds = load_dataset("json", data_files=str(train_sft_path), split="train")
+    if use_cuda:
+        # Single GPU only (NO DDP); set before importing unsloth/torch.
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
+
+        # Import unsloth FIRST before transformers/trl/peft per TASK.md.
+        import unsloth  # noqa: F401
+        from unsloth import FastLanguageModel
+        from unsloth.chat_templates import train_on_responses_only as _unsloth_toro
+
+        train_on_responses_only = _unsloth_toro
+
+        import torch
+        from trl import SFTConfig, SFTTrainer
+
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "Stage 'train' selected backend='cuda', but torch.cuda.is_available() is False."
+            )
+
+        torch.cuda.reset_peak_memory_stats()
+        gpu_name: str | None = torch.cuda.get_device_name(0)
+
+        _append_log(
+            ctx.log_path,
+            f"[train] starting single-GPU QLoRA on gpu={cfg.gpu_id} ({gpu_name}) "
+            f"model={cfg.model_id} load_in_4bit={cfg.train.load_in_4bit} "
+            f"epochs={cfg.train.epochs} max_steps={cfg.train.max_steps}",
+        )
+
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name=cfg.model_id,
+            max_seq_length=cfg.train.max_seq_length,
+            dtype=torch.bfloat16,
+            load_in_4bit=cfg.train.load_in_4bit,
+        )
+        model = FastLanguageModel.get_peft_model(
+            model,
+            r=cfg.train.lora_r,
+            target_modules=list(LORA_TARGET_MODULES),
+            lora_alpha=cfg.train.lora_alpha,
+            lora_dropout=cfg.train.lora_dropout,
+            bias="none",
+            use_gradient_checkpointing="unsloth",
+            random_state=cfg.seed,
+            max_seq_length=cfg.train.max_seq_length,
+        )
+    else:
+        # Pure CPU path: plain transformers float32 + PEFT LoRA, no unsloth, no bitsandbytes.
+        import torch
+        from peft import LoraConfig, get_peft_model
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import SFTConfig, SFTTrainer
+
+        gpu_name = "CPU"
+        cpu_batch_size = min(cfg.train.batch_size, 1)
+        cpu_grad_accum = min(cfg.train.grad_accum, 2)
+        _append_log(
+            ctx.log_path,
+            f"[train] starting CPU LoRA (transformers float32 + peft, no bitsandbytes) "
+            f"model={cfg.model_id} epochs={cfg.train.epochs} max_steps={cfg.train.max_steps} "
+            f"batch_size={cpu_batch_size} grad_accum={cpu_grad_accum}",
+        )
+
+        tokenizer = AutoTokenizer.from_pretrained(cfg.model_id)
+        if tokenizer.pad_token is None and tokenizer.eos_token is not None:
+            tokenizer.pad_token = tokenizer.eos_token
+
+        model = AutoModelForCausalLM.from_pretrained(
+            cfg.model_id,
+            torch_dtype=torch.float32,
+            device_map=None,
+        )
+        if hasattr(model, "config") and hasattr(model.config, "use_cache"):
+            model.config.use_cache = False
+
+        lora_config = LoraConfig(
+            r=cfg.train.lora_r,
+            lora_alpha=cfg.train.lora_alpha,
+            lora_dropout=cfg.train.lora_dropout,
+            bias="none",
+            target_modules=list(LORA_TARGET_MODULES),
+            task_type="CAUSAL_LM",
+        )
+        model = get_peft_model(model, lora_config)
+
+    train_ds = _load_sft_jsonl(train_sft_path)
     eval_ds = None
     if eval_sft_path.is_file() and eval_sft_path.stat().st_size > 0:
-        loaded_eval = load_dataset("json", data_files=str(eval_sft_path), split="train")
+        loaded_eval = _load_sft_jsonl(eval_sft_path)
         if len(loaded_eval) > 0:
             eval_ds = loaded_eval
 
@@ -136,27 +212,52 @@ def run_train(ctx: StageContext) -> StageResult:
     trainer = None
     global_step = 0
     try:
-        sft_args = SFTConfig(
-            output_dir=str(trainer_tmp_dir),
-            optim="adamw_8bit",
-            learning_rate=cfg.train.lr,
-            lr_scheduler_type="cosine",
-            warmup_ratio=0.05,
-            num_train_epochs=cfg.train.epochs,
-            max_steps=cfg.train.max_steps,
-            per_device_train_batch_size=cfg.train.batch_size,
-            gradient_accumulation_steps=cfg.train.grad_accum,
-            bf16=True,
-            fp16=False,
-            eval_strategy="epoch" if eval_ds is not None else "no",
-            save_strategy="no",
-            logging_steps=1,
-            report_to="none",
-            seed=cfg.seed,
-            dataset_text_field="text",
-            max_length=cfg.train.max_seq_length,
-            packing=False,
-        )
+        if use_cuda:
+            sft_args = SFTConfig(
+                output_dir=str(trainer_tmp_dir),
+                optim="adamw_8bit",
+                learning_rate=cfg.train.lr,
+                lr_scheduler_type="cosine",
+                warmup_ratio=0.05,
+                num_train_epochs=cfg.train.epochs,
+                max_steps=cfg.train.max_steps,
+                per_device_train_batch_size=cfg.train.batch_size,
+                gradient_accumulation_steps=cfg.train.grad_accum,
+                bf16=True,
+                fp16=False,
+                eval_strategy="epoch" if eval_ds is not None else "no",
+                save_strategy="no",
+                logging_steps=1,
+                report_to="none",
+                seed=cfg.seed,
+                dataset_text_field="text",
+                max_length=cfg.train.max_seq_length,
+                packing=False,
+            )
+        else:
+            sft_args = SFTConfig(
+                output_dir=str(trainer_tmp_dir),
+                optim="adamw_torch",
+                learning_rate=cfg.train.lr,
+                lr_scheduler_type="cosine",
+                warmup_ratio=0.05,
+                num_train_epochs=cfg.train.epochs,
+                max_steps=cfg.train.max_steps,
+                per_device_train_batch_size=min(cfg.train.batch_size, 1),
+                gradient_accumulation_steps=min(cfg.train.grad_accum, 2),
+                bf16=False,
+                fp16=False,
+                use_cpu=True,
+                dataloader_pin_memory=False,
+                eval_strategy="epoch" if (eval_ds is not None and cfg.train.max_steps <= 0) else "no",
+                save_strategy="no",
+                logging_steps=1,
+                report_to="none",
+                seed=cfg.seed,
+                dataset_text_field="text",
+                max_length=cfg.train.max_seq_length,
+                packing=False,
+            )
 
         trainer = SFTTrainer(
             model=model,
@@ -165,11 +266,12 @@ def run_train(ctx: StageContext) -> StageResult:
             eval_dataset=eval_ds,
             args=sft_args,
         )
-        trainer = train_on_responses_only(
-            trainer,
-            instruction_part=INSTRUCTION_PART,
-            response_part=RESPONSE_PART,
-        )
+        if use_cuda and train_on_responses_only is not None:
+            trainer = train_on_responses_only(
+                trainer,
+                instruction_part=INSTRUCTION_PART,
+                response_part=RESPONSE_PART,
+            )
 
         train_output = trainer.train()
         log_history = list(trainer.state.log_history)
@@ -189,16 +291,21 @@ def run_train(ctx: StageContext) -> StageResult:
                     }
                 )
 
-        peak_vram_bytes = int(torch.cuda.max_memory_allocated())
-        peak_vram_mib = round(peak_vram_bytes / (1024 * 1024), 2)
+        if use_cuda:
+            peak_vram_bytes: int | None = int(torch.cuda.max_memory_allocated())
+            peak_vram_mib: float | None = round(peak_vram_bytes / (1024 * 1024), 2)
+        else:
+            peak_vram_bytes = None
+            peak_vram_mib = None
+        peak_ram_mib = _peak_ram_mib()
         final_train_loss = float(train_output.training_loss)
         epoch_history = _extract_epoch_history(log_history)
 
         _append_log(
             ctx.log_path,
-            f"[train] finished global_step={global_step} "
+            f"[train] finished backend={chosen_backend} global_step={global_step} "
             f"train_loss={final_train_loss:.6f} eval_loss={final_eval_loss} "
-            f"peak_vram_mib={peak_vram_mib}",
+            f"peak_vram_mib={peak_vram_mib} peak_ram_mib={peak_ram_mib}",
         )
         for rec in epoch_history:
             _append_log(ctx.log_path, f"[train] metric {rec}")
@@ -209,11 +316,13 @@ def run_train(ctx: StageContext) -> StageResult:
         atomic_write_json(
             adapter_tmp_dir / "train_metrics.json",
             {
+                "backend": chosen_backend,
                 "train_loss": final_train_loss,
                 "eval_loss": final_eval_loss,
                 "global_step": global_step,
                 "peak_vram_bytes": peak_vram_bytes,
                 "peak_vram_mib": peak_vram_mib,
+                "peak_ram_mib": peak_ram_mib,
                 "gpu_name": gpu_name,
                 "epoch_history": epoch_history,
             },
@@ -229,7 +338,7 @@ def run_train(ctx: StageContext) -> StageResult:
             shutil.rmtree(trainer_tmp_dir, ignore_errors=True)
         del trainer, model, tokenizer
         gc.collect()
-        if torch.cuda.is_available():
+        if use_cuda and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     adapter_files = sorted(p for p in adapter_final_dir.rglob("*") if p.is_file())
@@ -237,10 +346,12 @@ def run_train(ctx: StageContext) -> StageResult:
     return StageResult(
         outputs=outputs,
         telemetry={
+            "backend": chosen_backend,
             "gpu_id": cfg.gpu_id,
             "gpu_name": gpu_name,
             "peak_vram_bytes": peak_vram_bytes,
             "peak_vram_mib": peak_vram_mib,
+            "peak_ram_mib": peak_ram_mib,
             "train_loss": final_train_loss,
             "eval_loss": final_eval_loss,
             "global_step": global_step,

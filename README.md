@@ -21,13 +21,27 @@ ls ~/llama.cpp/convert_hf_to_gguf.py \
 personaforge validate --config configs/smoke_qwen3_0.6b.yaml
 personaforge run --config configs/smoke_qwen3_0.6b.yaml --dry-run
 
-# 4. Run the full 7-stage smoke pipeline on GPU 0 (validate → synth → train → merge → export → eval → card)
+# 4. Run the full 7-stage smoke pipeline (auto-selects CUDA if >= 4 GiB free VRAM, else CPU)
 personaforge run --config configs/smoke_qwen3_0.6b.yaml --gpu 0 --force
 
 # 5. Resume from an intermediate stage or inspect run state
 personaforge run --config configs/smoke_qwen3_0.6b.yaml --from eval --resume
 personaforge status runs/smoke-qwen3-0.6b
 ```
+
+## CPU Mode
+
+`personaforge` supports headless CPU-only execution via `--backend {auto,cuda,cpu}` (and `backend:` in YAML, defaulting to `auto`):
+
+- **Auto detection (`--backend auto`, default):** Probes CUDA availability and free VRAM via `torch.cuda.mem_get_info(gpu_id)`. If CUDA is available with **≥ 4096 MiB (4 GiB)** free VRAM, stages run on GPU (`unsloth` QLoRA/LoRA + `llama.cpp` GPU offload). Otherwise, the pipeline falls back cleanly to CPU in system RAM without touching the GPU.
+- **Explicit CPU (`--backend cpu`):** Skips CUDA probing completely and runs `synth` (`transformers` float32, `device_map=None`), `train` (`transformers` float32 + `peft` LoRA via `SFTTrainer`, no `bitsandbytes`), `merge` (`peft.merge_and_unload` on CPU), `export` (`llama.cpp` subprocess), and `eval` (`llama-server` / `llama-perplexity` with `-ngl 0`, plus CPU `BAAI/bge-small-en-v1.5` embeddings).
+- **0.6B smoke on RAM:** Run the full 7-stage `Qwen/Qwen3-0.6B` smoke pipeline on CPU with:
+  ```bash
+  personaforge run --config configs/smoke_qwen3_0.6b.yaml --force --backend auto
+  # or force CPU explicitly:
+  personaforge run --config configs/smoke_qwen3_0.6b.yaml --force --backend cpu
+  ```
+- **Honest caveats:** CPU mode is intended for pipeline verification and small (`0.6B`) smoke runs on RAM-only or GPU-busy hosts (expect ~20–90 minutes end-to-end depending on CPU cores). Training `Qwen/Qwen3-8B` on CPU in float32 is impractical in both wall-clock time and RAM footprint; use a CUDA GPU (`--backend cuda` or `--backend auto` with free VRAM) for 8B runs.
 
 ## Smoke-Run Outputs
 

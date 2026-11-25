@@ -24,6 +24,7 @@ class StageContext:
     manifest: Manifest
     dry_run: bool = False
     log_path: Path | None = None
+    backend: str | None = None
 
 
 @dataclass

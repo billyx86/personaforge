@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from personaforge.device import resolve_backend
 from personaforge.io import atomic_write_jsonl, atomic_write_text
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -460,6 +461,11 @@ def pack_chatml_sample(
     if not rendered:
         rendered = format_chatml(system_prompt, user_prompt, assistant_text)
 
+    # Qwen3's official Jinja template injects an empty closed <think>\n\n</think>\n\n block
+    # on assistant turns even with enable_thinking=False; strip that empty marker while still
+    # failing loudly on any non-empty or malformed <think> leakage.
+    rendered = rendered.replace("<think>\n\n</think>\n\n", "")
+
     if "<think>" in rendered or "</think>" in rendered:
         raise ValueError("Packed ChatML sample leaked <think> tags despite enable_thinking=False")
     if INSTRUCTION_PART not in rendered or RESPONSE_PART not in rendered:
@@ -527,68 +533,101 @@ class _InProcessReversePromptGenerator:
         gpu_id: int,
         max_seq_length: int,
         load_in_4bit: bool,
+        backend: str = "auto",
         log_path: Path | None = None,
     ) -> None:
         self.model_id = model_id
         self.gpu_id = gpu_id
         self.max_seq_length = max_seq_length
         self.load_in_4bit = load_in_4bit
+        self.requested_backend = backend
         self.log_path = log_path
         self.model: Any = None
         self.tokenizer: Any = None
         self.backend: str = "uninitialized"
-        self.peak_vram_mib: float = 0.0
+        self.resolved_backend: str = "cpu"
+        self.peak_vram_mib: float | None = None
         self._torch: Any = None
 
     def __enter__(self) -> "_InProcessReversePromptGenerator":
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(self.gpu_id)
+        backend_info = resolve_backend(
+            explicit=self.requested_backend,
+            gpu_id=self.gpu_id,
+            log_path=self.log_path,
+        )
+        chosen = backend_info["backend"]
+        self.resolved_backend = chosen
+        _append_log(
+            self.log_path,
+            f"[synth] resolved backend={chosen} "
+            f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
+        )
 
-        # Import unsloth BEFORE transformers/torch when available on CUDA.
-        unsloth_mod = None
-        try:
-            import unsloth as _unsloth  # noqa: F401
+        if chosen == "cuda":
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(self.gpu_id)
 
-            unsloth_mod = _unsloth
-        except ImportError:
+            # Import unsloth BEFORE transformers/torch when running on CUDA.
             unsloth_mod = None
+            try:
+                import unsloth as _unsloth  # noqa: F401
 
-        import torch
+                unsloth_mod = _unsloth
+            except ImportError:
+                unsloth_mod = None
 
-        self._torch = torch
-        use_cuda = torch.cuda.is_available()
+            import torch
 
-        if use_cuda and unsloth_mod is not None:
-            torch.cuda.reset_peak_memory_stats()
-            _append_log(
-                self.log_path,
-                f"[synth] loading base model in-process via unsloth.FastLanguageModel "
-                f"(model={self.model_id}, gpu={self.gpu_id}, 4bit={self.load_in_4bit})",
-            )
-            self.model, self.tokenizer = unsloth_mod.FastLanguageModel.from_pretrained(
-                model_name=self.model_id,
-                max_seq_length=self.max_seq_length,
-                dtype=torch.bfloat16,
-                load_in_4bit=self.load_in_4bit,
-            )
-            unsloth_mod.FastLanguageModel.for_inference(self.model)
-            self.backend = "unsloth_gpu"
+            self._torch = torch
+            if unsloth_mod is not None:
+                torch.cuda.reset_peak_memory_stats()
+                _append_log(
+                    self.log_path,
+                    f"[synth] loading base model in-process via unsloth.FastLanguageModel "
+                    f"(model={self.model_id}, gpu={self.gpu_id}, 4bit={self.load_in_4bit})",
+                )
+                self.model, self.tokenizer = unsloth_mod.FastLanguageModel.from_pretrained(
+                    model_name=self.model_id,
+                    max_seq_length=self.max_seq_length,
+                    dtype=torch.bfloat16,
+                    load_in_4bit=self.load_in_4bit,
+                )
+                unsloth_mod.FastLanguageModel.for_inference(self.model)
+                self.backend = "unsloth_gpu"
+            else:
+                from transformers import AutoModelForCausalLM, AutoTokenizer
+
+                torch.cuda.reset_peak_memory_stats()
+                _append_log(
+                    self.log_path,
+                    f"[synth] loading base model in-process via transformers.AutoModelForCausalLM "
+                    f"(model={self.model_id}, device=cuda)",
+                )
+                self.tokenizer = AutoTokenizer.from_pretrained(self.model_id)
+                self.model = AutoModelForCausalLM.from_pretrained(
+                    self.model_id,
+                    torch_dtype=torch.bfloat16,
+                    device_map="auto",
+                )
+                self.model.eval()
+                self.backend = "transformers_cuda"
         else:
+            import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
-            device_note = "cuda" if use_cuda else "cpu"
+            self._torch = torch
             _append_log(
                 self.log_path,
                 f"[synth] loading base model in-process via transformers.AutoModelForCausalLM "
-                f"(model={self.model_id}, device={device_note})",
+                f"(model={self.model_id}, device=cpu, dtype=float32)",
             )
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_id)
             self.model = AutoModelForCausalLM.from_pretrained(
                 self.model_id,
-                torch_dtype=torch.bfloat16 if use_cuda else torch.float32,
-                device_map="auto" if use_cuda else None,
+                torch_dtype=torch.float32,
+                device_map=None,
             )
             self.model.eval()
-            self.backend = f"transformers_{device_note}"
+            self.backend = "transformers_cpu"
 
         return self
 
@@ -648,7 +687,7 @@ class _InProcessReversePromptGenerator:
         return str(self.tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self._torch is not None and self._torch.cuda.is_available():
+        if self.resolved_backend == "cuda" and self._torch is not None and self._torch.cuda.is_available():
             try:
                 self.peak_vram_mib = round(
                     self._torch.cuda.max_memory_allocated() / (1024 * 1024), 2
@@ -658,7 +697,7 @@ class _InProcessReversePromptGenerator:
         self.model = None
         self.tokenizer = None
         gc.collect()
-        if self._torch is not None and self._torch.cuda.is_available():
+        if self.resolved_backend == "cuda" and self._torch is not None and self._torch.cuda.is_available():
             try:
                 self._torch.cuda.empty_cache()
             except Exception:
@@ -879,7 +918,7 @@ def run_synth(
 
     all_split_records = train_records + holdout_records
     backend = "injected"
-    peak_vram_mib = 0.0
+    peak_vram_mib: float | None = None
     active_tokenizer = tokenizer
 
     if generator_fn is not None:
@@ -897,6 +936,7 @@ def run_synth(
             gpu_id=cfg.gpu_id,
             max_seq_length=cfg.train.max_seq_length,
             load_in_4bit=cfg.train.load_in_4bit,
+            backend=ctx.backend or cfg.backend,
             log_path=ctx.log_path,
         ) as gen:
             backend = gen.backend
@@ -970,7 +1010,7 @@ def run_synth(
                     {"role": "assistant", "content": p["assistant"]},
                 ],
                 "source": "character",
-                "line_id": p["line_id"],
+                "line_id": str(p["line_id"]),
                 "assistant_mask_markers": mask_markers,
             }
         )
@@ -1016,7 +1056,7 @@ def run_synth(
                     {"role": "assistant", "content": p["assistant"]},
                 ],
                 "source": "holdout",
-                "line_id": p["line_id"],
+                "line_id": str(p["line_id"]),
                 "assistant_mask_markers": mask_markers,
             }
         )

@@ -24,12 +24,15 @@ app = typer.Typer(
 def _build_cli_overrides(
     *,
     gpu: Optional[int] = None,
+    backend: Optional[str] = None,
     name: Optional[str] = None,
     quants: Optional[str] = None,
 ) -> dict[str, Any]:
     overrides: dict[str, Any] = {}
     if gpu is not None:
         overrides["gpu_id"] = gpu
+    if backend is not None:
+        overrides["backend"] = backend
     if name is not None:
         overrides["name"] = name
     if quants is not None:
@@ -50,6 +53,11 @@ def run_cmd(
         None,
         "--gpu",
         help="Override gpu_id from config.",
+    ),
+    backend: Optional[str] = typer.Option(
+        None,
+        "--backend",
+        help="Execution backend: auto, cuda, or cpu (default: auto).",
     ),
     name: Optional[str] = typer.Option(
         None,
@@ -97,7 +105,7 @@ def run_cmd(
         typer.echo("Flag conflict: --force and --resume cannot be combined.", err=True)
         raise typer.Exit(code=1)
 
-    overrides = _build_cli_overrides(gpu=gpu, name=name, quants=quants)
+    overrides = _build_cli_overrides(gpu=gpu, backend=backend, name=name, quants=quants)
     try:
         cfg = load_config(config, cli_overrides=overrides)
     except (FileNotFoundError, ValidationError, ValueError) as exc:

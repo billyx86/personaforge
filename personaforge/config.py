@@ -14,6 +14,7 @@ from personaforge.io import atomic_write_yaml
 
 SUPPORTED_MODALITY = "text"
 SUPPORTED_TEXT_ARCH = "Qwen3ForCausalLM"
+VALID_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "cpu"})
 DEFAULT_QUANTS: tuple[str, ...] = ("f16", "Q8_0", "Q5_K_M", "Q4_K_M")
 KNOWN_QUANTS: frozenset[str] = frozenset(
     {"f16", "bf16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q5_0", "Q4_K_M", "Q4_K_S", "Q4_0"}
@@ -73,6 +74,7 @@ class RunConfig(BaseModel):
     )
     replay_system_prompt: str = "You are a helpful assistant."
     gpu_id: int = Field(default=0, ge=0)
+    backend: str = "auto"
     seed: int = Field(default=42, ge=0)
     llama_cpp_dir: str = "~/llama.cpp"
     modality: str = SUPPORTED_MODALITY
@@ -97,6 +99,16 @@ class RunConfig(BaseModel):
         if not value or not value.strip():
             raise ValueError("value must be a non-empty string")
         return value.strip()
+
+    @field_validator("backend")
+    @classmethod
+    def _validate_backend(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in VALID_BACKENDS:
+            raise ValueError(
+                f"Unsupported backend {value!r}; expected one of {sorted(VALID_BACKENDS)}"
+            )
+        return cleaned
 
     @field_validator("modality")
     @classmethod

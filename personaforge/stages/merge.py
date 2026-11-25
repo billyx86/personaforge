@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import gc
 import os
+import resource
 import shutil
 from pathlib import Path
 from typing import Any
 
+from personaforge.device import resolve_backend
 from personaforge.io import atomic_dir_replace
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -111,7 +113,17 @@ def assert_chat_template_roundtrip(
     if not isinstance(rendered, str) or not rendered.strip():
         raise AssertionError("Chat-template round-trip rendered empty output")
 
-    if "<think>" in rendered or "</think>" in rendered:
+    # Qwen3's official Jinja template closes an empty thinking block
+    # (`<|im_start|>assistant\n<think>\n\n</think>\n\n`) when enable_thinking=False
+    # specifically to suppress chain-of-thought. Accept that exact trailing empty
+    # suppression block while failing on any other <think> / </think> occurrence.
+    qwen3_empty_suffix = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    screened = (
+        rendered[: -len("<think>\n\n</think>\n\n")]
+        if rendered.endswith(qwen3_empty_suffix)
+        else rendered
+    )
+    if "<think>" in screened or "</think>" in screened:
         raise AssertionError(
             "Chat-template round-trip leaked <think> tags despite enable_thinking=False"
         )
@@ -170,22 +182,17 @@ def run_merge(ctx: StageContext) -> StageResult:
             f"Adapter directory not found at {adapter_dir}; run stage 'train' first."
         )
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
-
-    # Import unsloth FIRST before transformers/torch.
-    import unsloth  # noqa: F401
-    from unsloth import FastLanguageModel
-
-    import torch
-    from transformers import AutoTokenizer
-
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
-
+    backend_info = resolve_backend(
+        explicit=ctx.backend or cfg.backend,
+        gpu_id=cfg.gpu_id,
+        log_path=ctx.log_path,
+    )
+    chosen_backend = backend_info["backend"]
+    use_cuda = chosen_backend == "cuda"
     _append_log(
         ctx.log_path,
-        f"[merge] loading adapter from {adapter_dir} (gpu={cfg.gpu_id}, "
-        f"max_seq_length={cfg.train.max_seq_length})",
+        f"[merge] resolved backend={chosen_backend} "
+        f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
     )
 
     merged_tmp_dir = ctx.run_dir / "merged.tmp"
@@ -193,22 +200,74 @@ def run_merge(ctx: StageContext) -> StageResult:
         shutil.rmtree(merged_tmp_dir)
 
     model = None
+    base_model = None
+    peft_model = None
     tokenizer = None
-    try:
-        model, tokenizer = FastLanguageModel.from_pretrained(
-            model_name=str(adapter_dir),
-            max_seq_length=cfg.train.max_seq_length,
-            dtype=torch.bfloat16,
-            load_in_4bit=cfg.train.load_in_4bit,
-        )
-        ref_special_ids = capture_special_token_ids(tokenizer)
+    torch_mod = None
+    save_method = "merged_16bit"
 
-        _append_log(ctx.log_path, f"[merge] saving merged_16bit to {merged_tmp_dir}")
-        model.save_pretrained_merged(
-            str(merged_tmp_dir),
-            tokenizer,
-            save_method="merged_16bit",
-        )
+    try:
+        if use_cuda:
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
+
+            # Import unsloth FIRST before transformers/torch.
+            import unsloth  # noqa: F401
+            from unsloth import FastLanguageModel
+
+            import torch
+            from transformers import AutoTokenizer
+
+            torch_mod = torch
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
+
+            _append_log(
+                ctx.log_path,
+                f"[merge] loading adapter via unsloth from {adapter_dir} (gpu={cfg.gpu_id}, "
+                f"max_seq_length={cfg.train.max_seq_length})",
+            )
+            model, tokenizer = FastLanguageModel.from_pretrained(
+                model_name=str(adapter_dir),
+                max_seq_length=cfg.train.max_seq_length,
+                dtype=torch.bfloat16,
+                load_in_4bit=cfg.train.load_in_4bit,
+            )
+            ref_special_ids = capture_special_token_ids(tokenizer)
+
+            _append_log(ctx.log_path, f"[merge] saving merged_16bit to {merged_tmp_dir}")
+            model.save_pretrained_merged(
+                str(merged_tmp_dir),
+                tokenizer,
+                save_method="merged_16bit",
+            )
+        else:
+            import torch
+            from peft import PeftModel
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            torch_mod = torch
+            save_method = "peft_merge_and_unload_cpu_fp16"
+            _append_log(
+                ctx.log_path,
+                f"[merge] merging adapter on CPU via transformers + peft.merge_and_unload "
+                f"(base={cfg.model_id}, adapter={adapter_dir})",
+            )
+            tokenizer = AutoTokenizer.from_pretrained(str(adapter_dir))
+            ref_special_ids = capture_special_token_ids(tokenizer)
+
+            base_model = AutoModelForCausalLM.from_pretrained(
+                cfg.model_id,
+                torch_dtype=torch.float32,
+                device_map=None,
+            )
+            peft_model = PeftModel.from_pretrained(base_model, str(adapter_dir))
+            model = peft_model.merge_and_unload()
+            model = model.to(torch.float16)
+
+            merged_tmp_dir.mkdir(parents=True, exist_ok=True)
+            _append_log(ctx.log_path, f"[merge] saving CPU merged fp16 weights to {merged_tmp_dir}")
+            model.save_pretrained(str(merged_tmp_dir), safe_serialization=True)
+            tokenizer.save_pretrained(str(merged_tmp_dir))
 
         verify_merged_artifacts(merged_tmp_dir)
         reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
@@ -218,16 +277,18 @@ def run_merge(ctx: StageContext) -> StageResult:
             reference_special_tokens=ref_special_ids,
         )
 
-        peak_vram_mib = (
-            round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
-            if torch.cuda.is_available()
-            else 0.0
+        peak_vram_mib: float | None = (
+            round(torch_mod.cuda.max_memory_allocated() / (1024 * 1024), 2)
+            if (use_cuda and torch_mod is not None and torch_mod.cuda.is_available())
+            else None
         )
+        peak_ram_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
 
         merged_final_dir = atomic_dir_replace(merged_tmp_dir, ctx.run_dir / "merged")
         _append_log(
             ctx.log_path,
-            f"[merge] DONE merged_dir={merged_final_dir} peak_vram_mib={peak_vram_mib} "
+            f"[merge] DONE backend={chosen_backend} merged_dir={merged_final_dir} "
+            f"peak_vram_mib={peak_vram_mib} peak_ram_mib={peak_ram_mib} "
             f"special_token_ids={template_check['special_token_ids']}",
         )
     except BaseException:
@@ -236,18 +297,22 @@ def run_merge(ctx: StageContext) -> StageResult:
         raise
     finally:
         model = None
+        peft_model = None
+        base_model = None
         tokenizer = None
         gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if use_cuda and torch_mod is not None and torch_mod.cuda.is_available():
+            torch_mod.cuda.empty_cache()
 
     merged_files = sorted(p for p in merged_final_dir.rglob("*") if p.is_file())
     outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in merged_files]
     return StageResult(
         outputs=outputs,
         telemetry={
-            "save_method": "merged_16bit",
+            "backend": chosen_backend,
+            "save_method": save_method,
             "peak_vram_mib": peak_vram_mib,
+            "peak_ram_mib": peak_ram_mib,
             "verified_files": list(REQUIRED_MERGED_FILES),
             "chat_template_check": template_check,
             "file_count": len(outputs),
