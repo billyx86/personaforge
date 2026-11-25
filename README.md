@@ -42,6 +42,7 @@ personaforge status runs/smoke-qwen3-0.6b
   personaforge run --config configs/smoke_qwen3_0.6b.yaml --force --backend cpu
   ```
 - **Honest caveats:** CPU mode is intended for pipeline verification and small (`0.6B`) smoke runs on RAM-only or GPU-busy hosts (expect ~20–90 minutes end-to-end depending on CPU cores). Training `Qwen/Qwen3-8B` on CPU in float32 is impractical in both wall-clock time and RAM footprint; use a CUDA GPU (`--backend cuda` or `--backend auto` with free VRAM) for 8B runs.
+- **Production demo (deferred while GPUs are in use):** `examples/sherlock_300.txt` (~302 real spoken lines from public-domain Doyle sources, strictly Holmes) + `configs/sherlock_qwen3_8b.yaml` is the real demo. Run it with a free GPU: `personaforge run --config configs/sherlock_qwen3_8b.yaml --gpu 0`.
 
 ## Smoke-Run Outputs
 
