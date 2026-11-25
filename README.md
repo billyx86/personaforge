@@ -2,7 +2,7 @@
 
 `personaforge` is a CLI-first, single-GPU local-LLM personality pipeline for dense Qwen3 models (`Qwen3ForCausalLM`). Given a Hugging Face model ID and a plain-text file of character lines, it runs seven resumable, atomic stages — `validate → synth → train → merge → export → eval → card` — to produce merged weights, quantized GGUF artifacts (`f16`, `Q8_0`, `Q5_K_M`, `Q4_K_M`), an f16-as-oracle quantization scorecard, and an auto-generated `MODEL_CARD.md`.
 
-> **Status:** Stages 1–5 (`validate`, `synth`, `train`, `merge`, `export`) are **real and implemented** with atomic writes, manifest resume/hash-invalidation, and per-stage telemetry. Stages 6–7 (`eval`, `card`) remain **honest stubs** that print `not implemented` and exit non-zero until implemented.
+> **Status:** All **7 stages (`validate`, `synth`, `train`, `merge`, `export`, `eval`, `card`) are live and implemented** with atomic writes, manifest resume/hash-invalidation, deterministic `f16`-as-oracle evaluation, and auto-generated model cards. Note: the committed smoke config (`configs/smoke_qwen3_0.6b.yaml`) runs `Qwen/Qwen3-0.6B` on 30 synthetic lines for 5 steps to validate the pipeline end-to-end — it is **not** a production character personality model.
 
 ## Quickstart
 
@@ -11,20 +11,33 @@
 source ~/venvs/unsloth/bin/activate
 pip install -e . --no-deps
 
-# 2. Verify llama.cpp tooling (used in export/eval stages)
-ls ~/llama.cpp/convert_hf_to_gguf.py ~/llama.cpp/build/bin/llama-quantize
+# 2. Verify llama.cpp tooling (used in export and eval stages)
+ls ~/llama.cpp/convert_hf_to_gguf.py \
+   ~/llama.cpp/build/bin/llama-quantize \
+   ~/llama.cpp/build/bin/llama-perplexity \
+   ~/llama.cpp/build/bin/llama-server
 
 # 3. Validate config (fetches config.json only via HF Hub, no weight download) & inspect dry-run plan
-personaforge validate --config configs/sherlock_qwen3_8b.yaml
+personaforge validate --config configs/smoke_qwen3_0.6b.yaml
 personaforge run --config configs/smoke_qwen3_0.6b.yaml --dry-run
 
-# 4. Run stages 1–5 (validate → synth → train → merge → export)
-personaforge run --config configs/smoke_qwen3_0.6b.yaml --gpu 0 --to export
+# 4. Run the full 7-stage smoke pipeline on GPU 0 (validate → synth → train → merge → export → eval → card)
+personaforge run --config configs/smoke_qwen3_0.6b.yaml --gpu 0 --force
 
 # 5. Resume from an intermediate stage or inspect run state
-personaforge run --config configs/smoke_qwen3_0.6b.yaml --from merge --to export --resume
+personaforge run --config configs/smoke_qwen3_0.6b.yaml --from eval --resume
 personaforge status runs/smoke-qwen3-0.6b
 ```
+
+## Smoke-Run Outputs
+
+After running `configs/smoke_qwen3_0.6b.yaml` (`Qwen/Qwen3-0.6B` + `tests/fixtures/mini_holmes_30.txt`, `max_steps=5`, `f16` + `Q4_K_M`, `eval.smoke_subset=true`), inspect the generated run artifacts (ignored by git under `runs/`):
+
+- Model card: `runs/smoke-qwen3-0.6b/MODEL_CARD.md`
+- Quantization scorecard: `runs/smoke-qwen3-0.6b/eval/scorecard.json`
+- 3 unedited `f16`-vs-`Q4_K_M` qualitative diffs: `runs/smoke-qwen3-0.6b/eval/qualitative_diff.json`
+- Run manifest & per-stage telemetry: `runs/smoke-qwen3-0.6b/manifest.json`
+- Exported GGUF weights: `runs/smoke-qwen3-0.6b/gguf/`
 
 ## Pipeline Layout
 
@@ -32,14 +45,20 @@ personaforge status runs/smoke-qwen3-0.6b
 HF model_id + character lines (.txt)
    │
    ▼
-[1 validate] ─► [2 synth] ─► [3 train] ─► [4 merge] ─► [5 export] ─► [6 eval (stub)] ─► [7 card (stub)]
-   │               │            │            │             │               │                 │
-   ▼               ▼            ▼            ▼             ▼               ▼                 ▼
-config.resolved  data/*.jsonl  adapter/    merged/    gguf/*.gguf     eval/*.json       MODEL_CARD.md
+[1 validate] ─► [2 synth] ─► [3 train] ─► [4 merge] ─► [5 export] ─► [6 eval] ─► [7 card]
+   │               │            │            │             │             │           │
+   ▼               ▼            ▼            ▼             ▼             ▼           ▼
+config.resolved  data/*.jsonl  adapter/    merged/    gguf/*.gguf   eval/*.json  MODEL_CARD.md
 data/validated   eval/holdout
 ```
 
 All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 input hashes, outputs, durations, and telemetry), with per-stage logs in `runs/<name>/logs/<stage>.log`.
+
+## Design Notes (v1)
+
+- **In-process reverse-prompt generation in `synth`:** While the original spec sketched querying a local `llama-server` during `synth`, v1 intentionally runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active `~/venvs/unsloth` environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `~/llama.cpp/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF as specified.
+- **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `~/llama.cpp/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
+- **Version-pin philosophy:** Exact Python dependencies are pinned in `requirements.lock`, and both the `personaforge` git SHA and `~/llama.cpp` git SHA are recorded in every `manifest.json` and `MODEL_CARD.md`.
 
 ## Explicit Non-Goals (v1)
 
@@ -52,8 +71,8 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 
 ## Honesty & Caveats
 
-- **Stages 6–7 (`eval`, `card`) are still honest stubs:** running past `export` fails loudly with `not implemented` and non-zero exit code.
-- **Psychometrics ≠ psychological validity:** IPIP-50 scores measure response stability relative to the `f16` oracle under quantization, not true personality validity.
-- **f16-as-oracle scope:** Quantization KLD, flip rate, and style cosine measure degradation relative to the fine-tuned `f16` model, not absolute character quality.
-- **Small-corpus limits:** The committed 30-line fixture (`tests/fixtures/mini_holmes_30.txt`) is explicitly **synthetic** for CI/smoke testing and is not expected to produce converged character loss; even ~300 lines can overfit and must be reported honestly in `MODEL_CARD.md`.
-- **Reproducibility:** Package pins (`requirements.lock`) and the `~/llama.cpp` git SHA are recorded per run in `manifest.json` and `MODEL_CARD.md`.
+- **Pipeline verified ≠ production 0.6B personality:** All 7 stages are real implementations with real measurements, not stubs. However, `Qwen/Qwen3-0.6B` trained for 5 steps on 30 synthetic lines is strictly a pipeline smoke test, not a production character model.
+- **Missing `examples/sherlock_300.txt`:** The full 300-line public-domain Sherlock Holmes corpus is not yet committed in `examples/sherlock_300.txt`; `MODEL_CARD.md` notes this honestly whenever it is absent.
+- **Psychometrics ≠ psychological validity:** IPIP-50 Likert self-report scores measure response stability relative to the `f16` oracle under quantization, not genuine personality validity.
+- **`f16`-as-oracle scope:** Quantization KLD, IPIP flip rate, and `f16` style cosine measure degradation relative to the fine-tuned `f16` model, not absolute character quality.
+- **Small-corpus limits & base-model bias:** Small character corpora easily overfit (flagged via `eval_loss > train_loss` in `MODEL_CARD.md`), and synthetic reverse-prompts inherit phrasing and refusal priors from the base model.

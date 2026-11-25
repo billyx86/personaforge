@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from personaforge.manifest import STAGE_ORDER
+from personaforge.stages.card import run_card
+from personaforge.stages.eval import run_eval
 from personaforge.stages.export import run_export
 from personaforge.stages.merge import run_merge
 from personaforge.stages.stub import (
@@ -23,8 +25,8 @@ _REGISTRY: dict[str, StageFn] = {
     "train": run_train,
     "merge": run_merge,
     "export": run_export,
-    "eval": make_stub("eval"),
-    "card": make_stub("card"),
+    "eval": run_eval,
+    "card": run_card,
 }
 
 
