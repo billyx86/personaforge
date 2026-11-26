@@ -1,9 +1,8 @@
-"""CPU-only unit tests for VRAM hygiene between stages and merged-tokenizer regex pinning."""
+"""CPU-only unit tests for VRAM hygiene between stages and merged-tokenizer loading."""
 
 from __future__ import annotations
 
 import json
-import logging
 import sys
 import types
 from pathlib import Path
@@ -305,8 +304,8 @@ def test_train_calls_release_cuda_memory_on_success_and_failure(
     assert release_calls[1] == fail_ctx.log_path
 
 
-def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_merge_calls_release_cuda_memory_and_loads_merged_tokenizer_without_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     release_calls: list[Path | None] = []
     monkeypatch.setattr(
@@ -321,7 +320,6 @@ def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
     )
 
     tok_calls: list[tuple[str, dict[str, Any]]] = []
-    raise_type_error_on_flag = {"enabled": False}
     fail_merge = {"enabled": False}
 
     class _FakeTok:
@@ -366,8 +364,6 @@ def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
 
     def _from_pretrained(path: str, **kwargs: Any) -> _FakeTok:
         tok_calls.append((path, dict(kwargs)))
-        if raise_type_error_on_flag["enabled"] and "fix_mistral_regex" in kwargs:
-            raise TypeError("unexpected keyword argument 'fix_mistral_regex'")
         return _FakeTok()
 
     fake_torch = types.SimpleNamespace(float32="float32", float16="float16")
@@ -382,7 +378,7 @@ def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
 
     cfg = load_config(cli_overrides={"name": "merge-vram-test", "backend": "cpu"})
 
-    # 1. Success path with fix_mistral_regex=True accepted
+    # 1. Success path loads merged tokenizer without fix_mistral_regex and releases CUDA memory.
     run_dir = tmp_path / "merge-ok"
     (run_dir / "adapter").mkdir(parents=True)
     ctx = StageContext(
@@ -392,37 +388,14 @@ def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
         log_path=run_dir / "logs" / "merge.log",
         backend="cpu",
     )
-    with caplog.at_level(logging.DEBUG, logger=merge_stage.__name__):
-        merge_stage.run_merge(ctx)
+    merge_stage.run_merge(ctx)
 
     assert len(release_calls) == 1
     assert release_calls[0] == ctx.log_path
     merged_reload_calls = [kw for path, kw in tok_calls if path.endswith("merged.tmp")]
-    assert merged_reload_calls == [{"fix_mistral_regex": True}]
-    assert any("fix_mistral_regex=True" in rec.message for rec in caplog.records)
+    assert merged_reload_calls == [{}]
 
-    # 2. Success path with TypeError fallback on older transformers
-    tok_calls.clear()
-    caplog.clear()
-    raise_type_error_on_flag["enabled"] = True
-    run_dir2 = tmp_path / "merge-fallback"
-    (run_dir2 / "adapter").mkdir(parents=True)
-    ctx2 = StageContext(
-        config=cfg,
-        run_dir=run_dir2,
-        manifest=init_manifest(cfg.name),
-        log_path=run_dir2 / "logs" / "merge.log",
-        backend="cpu",
-    )
-    with caplog.at_level(logging.DEBUG, logger=merge_stage.__name__):
-        merge_stage.run_merge(ctx2)
-
-    assert len(release_calls) == 2
-    merged_reload_calls2 = [kw for path, kw in tok_calls if path.endswith("merged.tmp")]
-    assert merged_reload_calls2 == [{"fix_mistral_regex": True}, {}]
-    assert any("TypeError fallback" in rec.message for rec in caplog.records)
-
-    # 3. Failure path: merge_and_unload raises -> release_cuda_memory still called.
+    # 2. Failure path: merge_and_unload raises -> release_cuda_memory still called.
     fail_merge["enabled"] = True
     fail_dir = tmp_path / "merge-fail"
     (fail_dir / "adapter").mkdir(parents=True)
@@ -435,8 +408,8 @@ def test_merge_calls_release_cuda_memory_and_pins_tokenizer_regex(
     )
     with pytest.raises(RuntimeError, match="boom during merge"):
         merge_stage.run_merge(fail_ctx)
-    assert len(release_calls) == 3
-    assert release_calls[2] == fail_ctx.log_path
+    assert len(release_calls) == 2
+    assert release_calls[1] == fail_ctx.log_path
 
 
 def test_eval_calls_defensive_release_before_subprocesses(
@@ -532,12 +505,12 @@ def test_eval_calls_defensive_release_before_subprocesses(
 
 
 # ---------------------------------------------------------------------------
-# FIX 2: _load_merged_tokenizer fix_mistral_regex=True + TypeError fallback
+# FIX 2: _load_merged_tokenizer plain load (no fix_mistral_regex flag)
 # ---------------------------------------------------------------------------
 
 
-def test_load_merged_tokenizer_passes_fix_mistral_regex_true(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_load_merged_tokenizer_calls_from_pretrained_without_fix_mistral_regex(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     merged_dir = tmp_path / "merged"
     merged_dir.mkdir()
@@ -555,49 +528,24 @@ def test_load_merged_tokenizer_passes_fix_mistral_regex_true(
     )
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
 
-    with caplog.at_level(logging.DEBUG, logger=eval_stage.__name__):
-        tok = eval_stage._load_merged_tokenizer(merged_dir, log_path=log_file)
+    tok = eval_stage._load_merged_tokenizer(merged_dir, log_path=log_file)
 
     assert tok is sentinel_tok
-    assert calls == [(str(merged_dir), {"fix_mistral_regex": True})]
-    assert any(
-        rec.levelno == logging.DEBUG and "fix_mistral_regex=True" in rec.message
-        for rec in caplog.records
-    )
-    assert "fix_mistral_regex=True" in log_file.read_text(encoding="utf-8")
+    assert calls == [(str(merged_dir), {})]
+    log_text = log_file.read_text(encoding="utf-8")
+    assert f"loaded merged tokenizer from {merged_dir}" in log_text
+    assert "fix_mistral_regex" not in log_text
 
 
-def test_load_merged_tokenizer_falls_back_on_type_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    merged_dir = tmp_path / "merged"
-    merged_dir.mkdir()
-    log_file = tmp_path / "eval.log"
+def test_load_merged_tokenizer_real_merged_dir_roundtrip() -> None:
+    merged_dir = REPO_ROOT / "runs" / "sherlock-qwen3-8b" / "merged"
+    if not merged_dir.is_dir():
+        pytest.skip(f"Real merged tokenizer directory not present: {merged_dir}")
 
-    calls: list[tuple[str, dict[str, Any]]] = []
-    sentinel_tok = object()
+    tok = eval_stage._load_merged_tokenizer(merged_dir)
+    assert tok is not None
 
-    def _from_pretrained(path: str, **kwargs: Any) -> Any:
-        calls.append((path, dict(kwargs)))
-        if "fix_mistral_regex" in kwargs:
-            raise TypeError("got an unexpected keyword argument 'fix_mistral_regex'")
-        return sentinel_tok
-
-    fake_transformers = types.SimpleNamespace(
-        AutoTokenizer=types.SimpleNamespace(from_pretrained=_from_pretrained)
-    )
-    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
-
-    with caplog.at_level(logging.DEBUG, logger=eval_stage.__name__):
-        tok = eval_stage._load_merged_tokenizer(merged_dir, log_path=log_file)
-
-    assert tok is sentinel_tok
-    assert calls == [
-        (str(merged_dir), {"fix_mistral_regex": True}),
-        (str(merged_dir), {}),
-    ]
-    assert any(
-        rec.levelno == logging.DEBUG and "TypeError fallback" in rec.message
-        for rec in caplog.records
-    )
-    assert "fix_mistral_regex=False" in log_file.read_text(encoding="utf-8")
+    cfg = load_config(cli_overrides={"name": "real-tokenizer-check"})
+    check = merge_stage.assert_chat_template_roundtrip(tok, cfg.system_prompt)
+    assert check["ok"] is True
+    assert check["thinking_tags_absent"] is True

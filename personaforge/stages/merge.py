@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import resource
 import shutil
@@ -13,8 +12,6 @@ from personaforge.device import release_cuda_memory, resolve_backend
 from personaforge.io import atomic_dir_replace
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
-
-logger = logging.getLogger(__name__)
 
 REQUIRED_MERGED_FILES: tuple[str, ...] = (
     "config.json",
@@ -273,21 +270,9 @@ def run_merge(ctx: StageContext) -> StageResult:
             tokenizer.save_pretrained(str(merged_tmp_dir))
 
         verify_merged_artifacts(merged_tmp_dir)
-        try:
-            reloaded_tokenizer = AutoTokenizer.from_pretrained(
-                str(merged_tmp_dir),
-                fix_mistral_regex=True,
-            )
-            logger.debug(
-                "Loaded merged tokenizer from %s with fix_mistral_regex=True",
-                merged_tmp_dir,
-            )
-        except TypeError:
-            reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
-            logger.debug(
-                "Loaded merged tokenizer from %s without fix_mistral_regex (TypeError fallback)",
-                merged_tmp_dir,
-            )
+        # Do NOT pass fix_mistral_regex=True: transformers 5.5.0 crashes with
+        # AttributeError on this tokenizer; the warning is benign until upstream fixes the flag.
+        reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
         template_check = assert_chat_template_roundtrip(
             reloaded_tokenizer,
             cfg.system_prompt,

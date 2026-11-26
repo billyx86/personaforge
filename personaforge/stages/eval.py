@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import math
 import os
 import re
@@ -24,8 +23,6 @@ from personaforge.device import release_cuda_memory, resolve_backend
 from personaforge.io import atomic_replace_file, atomic_write_json, sha256_file
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
-
-logger = logging.getLogger(__name__)
 
 # Deterministic generative probe parameters (TASK.md).
 EVAL_TEMP = 0.0
@@ -897,25 +894,10 @@ def _load_merged_tokenizer(merged_dir: Path, log_path: Path | None = None) -> An
     try:
         from transformers import AutoTokenizer
 
-        try:
-            tok = AutoTokenizer.from_pretrained(str(merged_dir), fix_mistral_regex=True)
-            used_fix_mistral_regex = True
-            logger.debug(
-                "Loaded merged tokenizer from %s with fix_mistral_regex=True",
-                merged_dir,
-            )
-        except TypeError:
-            tok = AutoTokenizer.from_pretrained(str(merged_dir))
-            used_fix_mistral_regex = False
-            logger.debug(
-                "Loaded merged tokenizer from %s without fix_mistral_regex (TypeError fallback)",
-                merged_dir,
-            )
-        _append_log(
-            log_path,
-            f"[eval] loaded merged tokenizer from {merged_dir} "
-            f"(fix_mistral_regex={used_fix_mistral_regex})",
-        )
+        # Do NOT pass fix_mistral_regex=True: transformers 5.5.0 crashes with
+        # AttributeError on this tokenizer; the warning is benign until upstream fixes the flag.
+        tok = AutoTokenizer.from_pretrained(str(merged_dir))
+        _append_log(log_path, f"[eval] loaded merged tokenizer from {merged_dir}")
         return tok
     except Exception as exc:
         _append_log(log_path, f"[eval] WARNING: could not load merged tokenizer ({exc}); using ChatML fallback")
