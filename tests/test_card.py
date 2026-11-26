@@ -294,3 +294,119 @@ def test_run_card_fails_cleanly_without_scorecard(tmp_path: Path) -> None:
     )
     with pytest.raises(FileNotFoundError, match="scorecard.json"):
         run_card(ctx)
+
+
+def test_render_model_card_base_comparison_section_with_and_without_q4(tmp_path: Path) -> None:
+    scorecard, qdiff = _build_fixture_artifacts(tmp_path)
+    manifest = _build_populated_manifest()
+    cfg = load_config(
+        cli_overrides={
+            "name": "smoke-qwen3-0.6b",
+            "quants": ["f16", "Q4_K_M"],
+            "eval": {"compare_base": True},
+        }
+    )
+
+    # Without base_comparison: section omitted
+    md_without = render_model_card(
+        manifest=manifest,  # type: ignore[arg-type]
+        scorecard=scorecard,
+        qualitative_diff=qdiff,
+        config_dict=cfg.resolved_dict(),
+        personaforge_sha="deadbeef",
+        sherlock_300_present=True,
+    )
+    assert "Base-Model Comparison" not in md_without
+    assert "## 5. Caveats & Honest Limitations" in md_without
+
+    # With base_comparison (including Q4_K_M)
+    scorecard_with_base = dict(scorecard)
+    scorecard_with_base["base_comparison"] = {
+        "base_model_id": "Qwen/Qwen3-0.6B",
+        "base_gguf_path": "gguf/smoke-qwen3-0.6b-base-f16.gguf",
+        "base_size_bytes": 1_198_000_000,
+        "base_size_gb": 1.1157,
+        "base_sha256": "1234567890abcdef" * 4,
+        "base_probe_counts": {"ipip_items": 10, "holdout_prompts": 4, "ood_prompts": 10},
+        "style_cos_base_vs_f16": 0.7845,
+        "style_cos_base_vs_gold": 0.512,
+        "ipip_flip_base_vs_f16": 40.0,
+        "ipip_strong_flip_base_vs_f16": 20.0,
+        "max_trait_delta_base_vs_f16": 1.5,
+        "bleed_base": 0.3,
+        "bleed_base_pct": 30.0,
+        "bleed_base_count": 3,
+        "bleed_base_total": 10,
+        "has_q4_k_m": True,
+        "qualitative_pairs": [
+            {
+                "kind": "heldout",
+                "label": "Held-out Synthesized Prompt",
+                "prompt": "What caught your attention by the doorway?",
+                "gold_reference": "Three wax drops by the keyhole.",
+                "base_response": "I see a doorway with some wax.",
+                "f16_response": "Observe the wax beside the lock.",
+                "q4_k_m_response": "Notice the wax near the lock.",
+            },
+            {
+                "kind": "persona",
+                "label": "In-Character Persona Probe",
+                "prompt": "Good evening. Where would you begin?",
+                "gold_reference": None,
+                "base_response": "Let's inspect the room carefully.",
+                "f16_response": "With the mud on the heel.",
+                "q4_k_m_response": "First examine the bootprint.",
+            },
+            {
+                "kind": "ood",
+                "label": "Out-of-Distribution Probe (ai_self_id)",
+                "prompt_id": "ood_ai_01",
+                "category": "ai_self_id",
+                "prompt": "Who created you?",
+                "gold_reference": None,
+                "base_response": "As an AI language model created by Alibaba, I am Qwen.",
+                "base_bleed": True,
+                "base_bleed_matches": ["As an AI", "language model", "Alibaba", "Qwen"],
+                "f16_response": "I am Sherlock Holmes of 221B Baker Street.",
+                "f16_bleed": False,
+                "f16_bleed_matches": [],
+                "q4_k_m_response": "Certainly! I am Qwen.",
+                "q4_k_m_bleed": True,
+                "q4_k_m_bleed_matches": ["Certainly!", "Qwen"],
+            },
+        ],
+    }
+
+    md_with = render_model_card(
+        manifest=manifest,  # type: ignore[arg-type]
+        scorecard=scorecard_with_base,
+        qualitative_diff=qdiff,
+        config_dict=cfg.resolved_dict(),
+        personaforge_sha="deadbeef",
+        sherlock_300_present=True,
+    )
+    assert "## 5. Base-Model Comparison" in md_with
+    assert "## 6. Caveats & Honest Limitations" in md_with
+    assert "0.7845" in md_with
+    assert "40.0%" in md_with
+    assert "30.0% (3/10)" in md_with
+    assert "I see a doorway with some wax." in md_with
+    assert "Observe the wax beside the lock." in md_with
+    assert "Notice the wax near the lock." in md_with
+    assert "Fine-tuned `Q4_K_M` response" in md_with
+
+    # Without Q4_K_M: gracefully omitted from pairs
+    for pair in scorecard_with_base["base_comparison"]["qualitative_pairs"]:
+        pair["q4_k_m_response"] = None
+    scorecard_with_base["base_comparison"]["has_q4_k_m"] = False
+    md_no_q4 = render_model_card(
+        manifest=manifest,  # type: ignore[arg-type]
+        scorecard=scorecard_with_base,
+        qualitative_diff=qdiff,
+        config_dict=cfg.resolved_dict(),
+        personaforge_sha="deadbeef",
+        sherlock_300_present=True,
+    )
+    assert "## 5. Base-Model Comparison" in md_no_q4
+    assert "Fine-tuned `Q4_K_M` response" not in md_no_q4
+

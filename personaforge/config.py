@@ -59,6 +59,18 @@ class EvalConfig(BaseModel):
     ctx_size: int = Field(default=2048, ge=128)
     embed_model: str = "BAAI/bge-small-en-v1.5"
     smoke_subset: bool = False
+    compare_base: bool = False
+    base_gguf_path: str | None = None
+
+    @field_validator("base_gguf_path")
+    @classmethod
+    def _validate_base_gguf_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("base_gguf_path must be a non-empty path string or null")
+        return cleaned
 
 
 class RunConfig(BaseModel):
@@ -230,7 +242,7 @@ def config_slice_for_stage(cfg: RunConfig, stage: str) -> dict[str, Any]:
             "quants": d["quants"],
         }
     if stage == "eval":
-        return {
+        eval_slice: dict[str, Any] = {
             "name": d["name"],
             "system_prompt": d["system_prompt"],
             "seed": d["seed"],
@@ -238,6 +250,9 @@ def config_slice_for_stage(cfg: RunConfig, stage: str) -> dict[str, Any]:
             "quants": d["quants"],
             "eval": d["eval"],
         }
+        if d["eval"].get("compare_base"):
+            eval_slice["model_id"] = d["model_id"]
+        return eval_slice
     if stage == "card":
         return {
             "name": d["name"],

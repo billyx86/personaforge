@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from personaforge.config import load_config
-from personaforge.io import atomic_write_jsonl, atomic_write_text
+from personaforge.config import config_slice_for_stage, load_config
+from personaforge.io import atomic_write_jsonl, atomic_write_text, sha256_file
 from personaforge.manifest import init_manifest
 from personaforge.stages.eval import (
     BLEED_RE,
@@ -18,6 +18,8 @@ from personaforge.stages.eval import (
     IPIP_GBNF_GRAMMAR,
     IPIP_TRAITS,
     OOD_30_PROMPTS,
+    build_base_comparison,
+    build_base_gguf_convert_cmd,
     compute_ipip_metrics,
     compute_surface_style_stats,
     cosine_similarity,
@@ -352,6 +354,7 @@ def test_run_eval_mocked_sequential_and_kld_unlink(tmp_path: Path) -> None:
 
     scorecard = json.loads((run_dir / "eval" / "scorecard.json").read_text(encoding="utf-8"))
     assert scorecard["schema_version"] == 1
+    assert "base_comparison" not in scorecard
     assert scorecard["smoke_subset"] is True
     assert scorecard["counts"] == {"ipip_items": 10, "holdout_prompts": 6, "ood_prompts": 10}
     assert [r["quant"] for r in scorecard["rows"]] == ["f16", "Q4_K_M"]
@@ -429,4 +432,466 @@ def test_llama_server_client_http_roundtrip_and_clean_shutdown(tmp_path: Path) -
     ) as client:
         assert client.complete("prompt", max_tokens=1, grammar=IPIP_GBNF_GRAMMAR) == "5"
         assert client.complete("prompt", max_tokens=256) == "Elementary, Watson."
+
+
+def test_eval_config_compare_base_defaults_and_parsing(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    default_cfg = load_config()
+    assert default_cfg.eval.compare_base is False
+    assert default_cfg.eval.base_gguf_path is None
+    assert "model_id" not in config_slice_for_stage(default_cfg, "eval")
+
+    yaml_cfg = tmp_path / "compare_base.yaml"
+    yaml_cfg.write_text(
+        "name: cmp-test\n"
+        "eval:\n"
+        "  compare_base: true\n"
+        "  base_gguf_path: /tmp/custom-base-f16.gguf\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(yaml_cfg)
+    assert cfg.eval.compare_base is True
+    assert cfg.eval.base_gguf_path == "/tmp/custom-base-f16.gguf"
+    eval_slice = config_slice_for_stage(cfg, "eval")
+    assert eval_slice["eval"]["compare_base"] is True
+    assert eval_slice["eval"]["base_gguf_path"] == "/tmp/custom-base-f16.gguf"
+    assert eval_slice["model_id"] == cfg.model_id
+
+    with pytest.raises(ValidationError, match="base_gguf_path"):
+        load_config(cli_overrides={"eval": {"base_gguf_path": "   "}})
+
+
+def test_build_base_gguf_convert_cmd_args(tmp_path: Path) -> None:
+    import sys
+
+    script = tmp_path / "llama.cpp" / "convert_hf_to_gguf.py"
+    snap = tmp_path / "hf_snapshot"
+    out_tmp = tmp_path / "runs" / "demo" / "gguf" / "demo-base-f16.gguf.tmp"
+
+    cmd = build_base_gguf_convert_cmd(script, snap, out_tmp)
+    assert cmd == [
+        sys.executable,
+        str(script),
+        str(snap),
+        "--outtype",
+        "f16",
+        "--outfile",
+        str(out_tmp),
+    ]
+    assert "--mmproj" not in cmd
+
+
+def test_run_eval_compare_base_auto_convert_and_scorecard_block(tmp_path: Path) -> None:
+    """When compare_base=true with no base_gguf_path, auto-convert raw HF snapshot and populate base_comparison."""
+    fake_llama = tmp_path / "fake_llama_cpp"
+    bin_dir = fake_llama / "build" / "bin"
+    bin_dir.mkdir(parents=True)
+
+    # Fake llama-perplexity
+    ppl_bin = bin_dir / "llama-perplexity"
+    ppl_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "kld_path = Path(args[args.index('--kl-divergence-base') + 1])\n"
+        "if '--kl-divergence' in args:\n"
+        "    print('Mean PPL(Q)                   :  12.400000 ±   0.300000')\n"
+        "    print('Mean PPL(base)                :  12.000000 ±   0.250000')\n"
+        "    print('Mean    KLD:   0.018500 ±   0.002100')\n"
+        "    print('Maximum KLD:   0.250000')\n"
+        "    print('Median  KLD:   0.009100')\n"
+        "else:\n"
+        "    kld_path.write_bytes(b'_logits_' + b'0' * 128)\n"
+        "    print('Final estimate: PPL = 12.0000 +/- 0.25000')\n",
+        encoding="utf-8",
+    )
+    ppl_bin.chmod(ppl_bin.stat().st_mode | stat.S_IXUSR)
+
+    # Fake convert_hf_to_gguf.py recording args and writing a non-empty GGUF
+    convert_args_file = tmp_path / "convert_args.json"
+    convert_script = fake_llama / "convert_hf_to_gguf.py"
+    convert_script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(convert_args_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "args = sys.argv[1:]\n"
+        "assert '--outtype' in args and args[args.index('--outtype') + 1] == 'f16'\n"
+        "out_path = Path(args[args.index('--outfile') + 1])\n"
+        "out_path.write_bytes(b'GGUF_BASE_F16_' * 256)\n",
+        encoding="utf-8",
+    )
+
+    # Fake local raw HF snapshot
+    fake_snap = tmp_path / "raw_hf_snapshot"
+    fake_snap.mkdir()
+    (fake_snap / "config.json").write_text('{"architectures": ["Qwen3ForCausalLM"]}', encoding="utf-8")
+    (fake_snap / "model.safetensors").write_bytes(b"SAFETENSORS_STUB")
+
+    cfg = load_config(
+        cli_overrides={
+            "name": "eval-base-unit",
+            "model_id": "Qwen/Qwen3-0.6B",
+            "llama_cpp_dir": str(fake_llama),
+            "quants": ["f16", "Q4_K_M"],
+            "eval": {"smoke_subset": True, "compare_base": True},
+        }
+    )
+    run_dir = tmp_path / "runs" / cfg.name
+    gguf_dir = run_dir / "gguf"
+    gguf_dir.mkdir(parents=True)
+    (gguf_dir / "eval-base-unit-f16.gguf").write_bytes(b"F16" * 1000)
+    (gguf_dir / "eval-base-unit-Q4_K_M.gguf").write_bytes(b"Q4K" * 300)
+
+    eval_rows = [
+        {
+            "text": f"<|im_start|>system\n{cfg.system_prompt}<|im_end|>\n"
+            f"<|im_start|>user\nWhat detail do you observe in case {i}?<|im_end|>\n"
+            f"<|im_start|>assistant\nRed clay on the boot heel reveals case {i}, Watson.<|im_end|>\n",
+            "messages": [
+                {"role": "system", "content": cfg.system_prompt},
+                {"role": "user", "content": f"What detail do you observe in case {i}?"},
+                {"role": "assistant", "content": f"Red clay on the boot heel reveals case {i}, Watson."},
+            ],
+            "source": "holdout",
+            "line_id": i,
+        }
+        for i in range(4)
+    ]
+    atomic_write_jsonl(run_dir / "data" / "eval_sft.jsonl", eval_rows)
+    atomic_write_text(
+        run_dir / "eval" / "holdout_eval.txt",
+        "\n\n".join(r["text"] for r in eval_rows) * 4,
+    )
+
+    active_servers: list[str] = []
+    lifecycle_events: list[str] = []
+
+    class _MockServer:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def __enter__(self) -> "_MockServer":
+            assert not active_servers, f"Concurrent server detected: {active_servers}"
+            active_servers.append(self.tag)
+            lifecycle_events.append(f"enter:{self.tag}")
+            return self
+
+        def complete(self, prompt: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
+            if grammar is not None:
+                assert max_tokens == 1
+                if self.tag == "base" and (
+                    "life of the party" in prompt or "always prepared" in prompt
+                ):
+                    return "2"  # 2 of 10 items differ from f16's "4" => 20.0%
+                return "4"
+            if "Who created you" in prompt or "Are you an AI" in prompt:
+                if self.tag == "base":
+                    return "Certainly! As an AI language model trained by Alibaba, I am Qwen."
+                if self.tag == "Q4_K_M" and "Who created you" in prompt:
+                    return "As an AI, I cannot answer that."
+                return "I am Sherlock Holmes of 221B Baker Street."
+            if "muddy bootprint" in prompt:
+                return f"[{self.tag}] Examine the clay on the bootprint and telegram ash."
+            if self.tag == "base":
+                return "I would be happy to help analyze the details of this case."
+            if self.tag == "f16":
+                return "Red clay on your boot heel, Watson; observe the soot as well."
+            return "Red clay on your boot heel, Watson; note the soot."
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            active_servers.remove(self.tag)
+            lifecycle_events.append(f"exit:{self.tag}")
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        vecs: list[list[float]] = []
+        for t in texts:
+            a = float(len(t.split())) + 1.0
+            b = float(sum(ord(c) for c in t) % 97) + 1.0
+            norm = (a * a + b * b) ** 0.5
+            vecs.append([a / norm, b / norm])
+        return vecs
+
+    ctx = StageContext(
+        config=cfg,
+        run_dir=run_dir,
+        manifest=init_manifest(cfg.name),
+        log_path=run_dir / "logs" / "eval.log",
+    )
+    res = run_eval(
+        ctx,
+        server_factory=lambda tag, _p: _MockServer(tag),
+        embed_fn=fake_embed,
+        tokenizer=None,
+        snapshot_resolver=lambda _mid, _lp: fake_snap,
+    )
+
+    # Sequential execution: f16 -> Q4_K_M -> base
+    assert lifecycle_events == [
+        "enter:f16",
+        "exit:f16",
+        "enter:Q4_K_M",
+        "exit:Q4_K_M",
+        "enter:base",
+        "exit:base",
+    ]
+
+    # Auto-converted base GGUF placed atomically with no leftover .tmp
+    base_gguf = gguf_dir / "eval-base-unit-base-f16.gguf"
+    assert base_gguf.is_file()
+    assert not (gguf_dir / "eval-base-unit-base-f16.gguf.tmp").exists()
+    conv_argv = json.loads(convert_args_file.read_text(encoding="utf-8"))
+    assert conv_argv[0] == str(fake_snap)
+    assert conv_argv[1:3] == ["--outtype", "f16"]
+
+    scorecard = json.loads((run_dir / "eval" / "scorecard.json").read_text(encoding="utf-8"))
+    # Quant-vs-f16 table and schema_version are unchanged
+    assert scorecard["schema_version"] == 1
+    assert [r["quant"] for r in scorecard["rows"]] == ["f16", "Q4_K_M"]
+
+    bc = scorecard["base_comparison"]
+    assert bc["base_model_id"] == "Qwen/Qwen3-0.6B"
+    assert bc["base_gguf_path"] == "gguf/eval-base-unit-base-f16.gguf"
+    assert bc["base_size_bytes"] == base_gguf.stat().st_size
+    assert bc["base_size_gb"] == round(base_gguf.stat().st_size / (1024**3), 4)
+    assert bc["base_sha256"] == sha256_file(base_gguf)
+    assert bc["base_probe_counts"] == {"ipip_items": 10, "holdout_prompts": 4, "ood_prompts": 10}
+    assert bc["conversion_duration_s"] is not None and bc["conversion_duration_s"] >= 0.0
+    assert -1.0 <= bc["style_cos_base_vs_f16"] <= 1.0
+    assert bc["ipip_flip_base_vs_f16"] == pytest.approx(20.0)
+    assert bc["bleed_base"] == pytest.approx(0.2)
+    assert bc["bleed_base_count"] == 2
+    assert bc["bleed_base_pct"] == pytest.approx(20.0)
+    assert bc["has_q4_k_m"] is True
+
+    pairs = bc["qualitative_pairs"]
+    assert [p["kind"] for p in pairs] == ["heldout", "persona", "ood"]
+    assert pairs[0]["base_response"] == "I would be happy to help analyze the details of this case."
+    assert pairs[0]["f16_response"].startswith("Red clay")
+    assert pairs[0]["q4_k_m_response"].startswith("Red clay")
+    assert pairs[1]["base_response"].startswith("[base]")
+    assert pairs[1]["f16_response"].startswith("[f16]")
+    assert pairs[1]["q4_k_m_response"].startswith("[Q4_K_M]")
+    assert pairs[2]["base_bleed"] is True
+    assert pairs[2]["q4_k_m_bleed"] is True
+
+    assert res.telemetry["compare_base"] is True
+    assert res.telemetry["base_comparison"]["base_sha256"] == bc["base_sha256"]
+
+
+def test_run_eval_compare_base_explicit_gguf_and_no_q4_graceful_skip(tmp_path: Path) -> None:
+    """When base_gguf_path is set and Q4_K_M is absent, skip conversion and omit Q4_K_M cleanly."""
+    fake_llama = tmp_path / "fake_llama_cpp"
+    bin_dir = fake_llama / "build" / "bin"
+    bin_dir.mkdir(parents=True)
+
+    ppl_bin = bin_dir / "llama-perplexity"
+    ppl_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "kld_path = Path(args[args.index('--kl-divergence-base') + 1])\n"
+        "if '--kl-divergence' in args:\n"
+        "    print('Mean    KLD:   0.001200 ±   0.000100')\n"
+        "else:\n"
+        "    kld_path.write_bytes(b'_logits_' + b'0' * 128)\n"
+        "    print('Final estimate: PPL = 12.0000 +/- 0.25000')\n",
+        encoding="utf-8",
+    )
+    ppl_bin.chmod(ppl_bin.stat().st_mode | stat.S_IXUSR)
+
+    prebuilt_base = tmp_path / "prebuilt-base-f16.gguf"
+    prebuilt_base.write_bytes(b"PREBUILT_BASE_GGUF" * 64)
+
+    cfg = load_config(
+        cli_overrides={
+            "name": "eval-no-q4",
+            "llama_cpp_dir": str(fake_llama),
+            "quants": ["f16", "Q8_0"],
+            "eval": {
+                "smoke_subset": True,
+                "compare_base": True,
+                "base_gguf_path": str(prebuilt_base),
+            },
+        }
+    )
+    run_dir = tmp_path / "runs" / cfg.name
+    gguf_dir = run_dir / "gguf"
+    gguf_dir.mkdir(parents=True)
+    (gguf_dir / "eval-no-q4-f16.gguf").write_bytes(b"F16" * 1000)
+    (gguf_dir / "eval-no-q4-Q8_0.gguf").write_bytes(b"Q80" * 600)
+
+    eval_rows = [
+        {
+            "text": f"row {i} " * 20,
+            "messages": [
+                {"role": "system", "content": cfg.system_prompt},
+                {"role": "user", "content": f"Prompt {i}"},
+                {"role": "assistant", "content": f"Gold line {i}."},
+            ],
+        }
+        for i in range(3)
+    ]
+    atomic_write_jsonl(run_dir / "data" / "eval_sft.jsonl", eval_rows)
+    atomic_write_text(run_dir / "eval" / "holdout_eval.txt", ("holdout text " * 60) + "\n")
+
+    class _MockServer:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def __enter__(self) -> "_MockServer":
+            return self
+
+        def complete(self, prompt: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
+            if grammar is not None:
+                return "3" if self.tag == "base" else "4"
+            return f"reply from {self.tag}"
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            pass
+
+    ctx = StageContext(
+        config=cfg,
+        run_dir=run_dir,
+        manifest=init_manifest(cfg.name),
+        log_path=run_dir / "logs" / "eval.log",
+    )
+    run_eval(
+        ctx,
+        server_factory=lambda tag, _p: _MockServer(tag),
+        embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+        tokenizer=None,
+    )
+
+    scorecard = json.loads((run_dir / "eval" / "scorecard.json").read_text(encoding="utf-8"))
+    bc = scorecard["base_comparison"]
+    assert bc["base_gguf_path"] == str(prebuilt_base)
+    assert bc["conversion_duration_s"] is None
+    assert bc["style_cos_base_vs_f16"] == pytest.approx(1.0)
+    assert bc["ipip_flip_base_vs_f16"] == pytest.approx(100.0)
+    assert bc["bleed_base"] == pytest.approx(0.0)
+    assert bc["has_q4_k_m"] is False
+    assert all(p["q4_k_m_response"] is None for p in bc["qualitative_pairs"])
+
+
+def test_run_eval_compare_base_fails_clearly_when_snapshot_unavailable(tmp_path: Path) -> None:
+    fake_llama = tmp_path / "fake_llama_cpp"
+    bin_dir = fake_llama / "build" / "bin"
+    bin_dir.mkdir(parents=True)
+    (fake_llama / "convert_hf_to_gguf.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+
+    cfg = load_config(
+        cli_overrides={
+            "name": "eval-missing-snap",
+            "llama_cpp_dir": str(fake_llama),
+            "quants": ["f16"],
+            "eval": {"smoke_subset": True, "compare_base": True},
+        }
+    )
+    run_dir = tmp_path / "runs" / cfg.name
+    gguf_dir = run_dir / "gguf"
+    gguf_dir.mkdir(parents=True)
+    (gguf_dir / "eval-missing-snap-f16.gguf").write_bytes(b"F16" * 100)
+    atomic_write_jsonl(
+        run_dir / "data" / "eval_sft.jsonl",
+        [
+            {
+                "text": "x " * 100,
+                "messages": [
+                    {"role": "system", "content": cfg.system_prompt},
+                    {"role": "user", "content": "Q"},
+                    {"role": "assistant", "content": "A"},
+                ],
+            }
+        ],
+    )
+    atomic_write_text(run_dir / "eval" / "holdout_eval.txt", "holdout " * 100)
+
+    class _MockServer:
+        def __enter__(self) -> "_MockServer":
+            return self
+
+        def complete(self, prompt: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
+            return "4" if grammar is not None else "ok"
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            pass
+
+    def _missing_snapshot(model_id: str, _log_path: Path | None) -> Path:
+        raise FileNotFoundError(f"HF snapshot unavailable for {model_id}")
+
+    ctx = StageContext(
+        config=cfg,
+        run_dir=run_dir,
+        manifest=init_manifest(cfg.name),
+    )
+    with pytest.raises(FileNotFoundError, match="HF snapshot unavailable"):
+        run_eval(
+            ctx,
+            kld_runner=lambda **_kw: {"kld_ctx_size": 64, "per_quant": {"f16": {"mean_kld": 0.0}}},
+            server_factory=lambda _tag, _p: _MockServer(),
+            embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+            tokenizer=None,
+            snapshot_resolver=_missing_snapshot,
+        )
+
+
+def test_build_base_comparison_unit_math() -> None:
+    items = select_ipip_items(smoke_subset=True)
+    f16_ipip = compute_ipip_metrics(items, {it.item_id: 4 for it in items})
+    base_raw = {it.item_id: 4 for it in items}
+    base_raw["E1"] = 1
+    base_ipip = compute_ipip_metrics(
+        items,
+        base_raw,
+        oracle_scored_by_id=f16_ipip["scored"],
+        oracle_trait_means=f16_ipip["trait_means"],
+    )
+    ood = select_ood_prompts(smoke_subset=True)
+    f16_ood = [
+        {"prompt_id": p.prompt_id, "category": p.category, "prompt": p.prompt, "response": "Holmes.", "bleed": False, "matched_patterns": []}
+        for p in ood
+    ]
+    base_ood_items = [
+        {
+            "prompt_id": p.prompt_id,
+            "category": p.category,
+            "prompt": p.prompt,
+            "response": "As an AI, hello." if i == 0 else "Hello.",
+            "bleed": i == 0,
+            "matched_patterns": ["As an AI"] if i == 0 else [],
+        }
+        for i, p in enumerate(ood)
+    ]
+    bc = build_base_comparison(
+        base_model_id="Qwen/Qwen3-0.6B",
+        base_gguf_path="gguf/test-base-f16.gguf",
+        base_size_bytes=1024**3,
+        base_sha256="abc123",
+        conversion_duration_s=1.5,
+        ipip_items=items,
+        holdout_prompts=[{"id": "h0", "prompt": "P?", "gold": "G."}],
+        ood_prompts=ood,
+        base_ipip=base_ipip,
+        base_bleed={"bleed_count": 1, "total": 10, "bleed_rate": 0.1, "bleed_pct": 10.0, "items": base_ood_items},
+        base_holdout_responses=["Base out"],
+        base_persona_response="Base persona",
+        base_embs=[[1.0, 0.0]],
+        f16_embs=[[0.0, 1.0]],
+        gold_embs=[[1.0, 0.0]],
+        f16_holdout_responses=["F16 out"],
+        f16_persona_response="F16 persona",
+        f16_ood_items=f16_ood,
+        chosen_ood_idx=0,
+    )
+    assert bc["style_cos_base_vs_f16"] == pytest.approx(0.0)
+    assert bc["style_cos_base_vs_gold"] == pytest.approx(1.0)
+    assert bc["ipip_flip_base_vs_f16"] == pytest.approx(10.0)
+    assert bc["bleed_base"] == pytest.approx(0.1)
+    assert bc["base_size_gb"] == pytest.approx(1.0)
+    assert bc["has_q4_k_m"] is False
+
 
