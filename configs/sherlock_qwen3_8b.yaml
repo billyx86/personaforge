@@ -34,3 +34,4 @@ eval:
   ctx_size: 2048
   embed_model: "BAAI/bge-small-en-v1.5"
   smoke_subset: false
+  compare_base: true
