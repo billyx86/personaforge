@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -19,10 +20,12 @@ from typing import Any
 
 import requests
 
-from personaforge.device import resolve_backend
+from personaforge.device import release_cuda_memory, resolve_backend
 from personaforge.io import atomic_replace_file, atomic_write_json, sha256_file
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
+
+logger = logging.getLogger(__name__)
 
 # Deterministic generative probe parameters (TASK.md).
 EVAL_TEMP = 0.0
@@ -894,8 +897,25 @@ def _load_merged_tokenizer(merged_dir: Path, log_path: Path | None = None) -> An
     try:
         from transformers import AutoTokenizer
 
-        tok = AutoTokenizer.from_pretrained(str(merged_dir))
-        _append_log(log_path, f"[eval] loaded merged tokenizer from {merged_dir}")
+        try:
+            tok = AutoTokenizer.from_pretrained(str(merged_dir), fix_mistral_regex=True)
+            used_fix_mistral_regex = True
+            logger.debug(
+                "Loaded merged tokenizer from %s with fix_mistral_regex=True",
+                merged_dir,
+            )
+        except TypeError:
+            tok = AutoTokenizer.from_pretrained(str(merged_dir))
+            used_fix_mistral_regex = False
+            logger.debug(
+                "Loaded merged tokenizer from %s without fix_mistral_regex (TypeError fallback)",
+                merged_dir,
+            )
+        _append_log(
+            log_path,
+            f"[eval] loaded merged tokenizer from {merged_dir} "
+            f"(fix_mistral_regex={used_fix_mistral_regex})",
+        )
         return tok
     except Exception as exc:
         _append_log(log_path, f"[eval] WARNING: could not load merged tokenizer ({exc}); using ChatML fallback")
@@ -1353,6 +1373,9 @@ def run_eval(
     eval_dir = ctx.run_dir / "eval"
     eval_dir.mkdir(parents=True, exist_ok=True)
     log_path = ctx.log_path or (ctx.run_dir / "logs" / "eval.log")
+
+    # Defensive VRAM release before probing free VRAM or spawning any llama.cpp subprocess.
+    release_cuda_memory(log_path=log_path)
 
     backend_info = resolve_backend(
         explicit=backend or ctx.backend or cfg.backend,
