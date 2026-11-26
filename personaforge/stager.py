@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -27,13 +29,139 @@ from personaforge.stages import (
     get as get_stage,
 )
 
+STAGE_CHILD_ENV = "PERSONAFORGE_STAGE_CHILD"
+GPU_STAGES: frozenset[str] = frozenset({"synth", "train", "merge", "export"})
+
+
+@dataclass(frozen=True)
+class EvalForkDecision:
+    """Decision for whether to re-exec a fresh process at the ``eval`` boundary."""
+
+    should_fork: bool
+    unavailable: bool
+    reason: str
+
+
+def should_fork_before_eval(
+    stage: str,
+    *,
+    ran_gpu_stage_in_process: bool,
+    resolved_config: Path,
+    env: Mapping[str, str] | None = None,
+) -> EvalForkDecision:
+    """Decide whether to re-exec a fresh process before running ``eval``.
+
+    Re-execing replaces the current process image via ``os.execvpe`` so all
+    CUDA/PyTorch memory held by earlier stages (~7 GB otherwise) is released by
+    the OS before ``llama.cpp`` runs, while keeping the same PID, stdout/stderr,
+    and exit-code propagation for the caller.
+    """
+    if stage != "eval":
+        return EvalForkDecision(False, False, "not eval stage")
+    if not ran_gpu_stage_in_process:
+        return EvalForkDecision(
+            False, False, "no GPU stage ran in this process before eval"
+        )
+    active_env = os.environ if env is None else env
+    if active_env.get(STAGE_CHILD_ENV) == "1":
+        return EvalForkDecision(
+            False,
+            False,
+            f"already running in eval child ({STAGE_CHILD_ENV}=1)",
+        )
+    if not resolved_config.is_file():
+        return EvalForkDecision(
+            False,
+            True,
+            f"resolved config not found at {resolved_config}",
+        )
+    return EvalForkDecision(
+        True,
+        False,
+        f"re-execing fresh process with {resolved_config}",
+    )
+
+
+def build_eval_child_command(
+    resolved_config: Path,
+    *,
+    to_stage: str,
+    runs_dir: Path | None = None,
+    force: bool = False,
+    python_executable: str | None = None,
+) -> list[str]:
+    """Construct the ``python -m personaforge run`` argv for the fresh eval process."""
+    cmd = [
+        python_executable or sys.executable,
+        "-m",
+        "personaforge",
+        "run",
+        "--config",
+        str(resolved_config),
+        "--from",
+        "eval",
+        "--to",
+        to_stage,
+    ]
+    if force:
+        cmd.append("--force")
+    if runs_dir is not None and Path(runs_dir) != Path("runs"):
+        cmd.extend(["--runs-dir", str(runs_dir)])
+    return cmd
+
+
+def build_eval_child_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Build child environment with ``PERSONAFORGE_STAGE_CHILD=1`` (CUDA vars untouched)."""
+    env = dict(os.environ if base_env is None else base_env)
+    env[STAGE_CHILD_ENV] = "1"
+    return env
+
+
+def _mark_gpu_fds_cloexec() -> int:
+    """Mark any open ``/dev/nvidia*`` or ``/dev/dri/*`` FDs non-inheritable before exec.
+
+    Ensures the kernel closes every GPU driver FD atomically on ``execve(2)``
+    so the CUDA context and all VRAM allocations are torn down before the fresh
+    Python interpreter starts. Best-effort and never raises.
+    """
+    marked = 0
+    fd_dir = Path("/proc/self/fd")
+    if not fd_dir.is_dir():
+        return 0
+    try:
+        entries = list(fd_dir.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        try:
+            fd = int(entry.name)
+            if fd < 3:
+                continue
+            target = os.readlink(entry)
+            if target.startswith("/dev/nvidia") or target.startswith("/dev/dri"):
+                os.set_inheritable(fd, False)
+                marked += 1
+        except OSError:
+            continue
+        except ValueError:
+            continue
+    return marked
+
+
+def _exec_eval_child(cmd: list[str], env: Mapping[str, str]) -> None:
+    """Replace the current process image with the fresh eval child via ``os.execvpe``."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    _mark_gpu_fds_cloexec()
+    os.execvpe(cmd[0], cmd, dict(env))
+
 
 @dataclass(frozen=True)
 class StageDecision:
     """Per-stage outcome or dry-run plan entry."""
 
     stage: str
-    action: str  # "done" | "skipped" | "failed" | "dry-run-run" | "dry-run-skip"
+    action: str  # "done" | "skipped" | "failed" | "forked" | "dry-run-run" | "dry-run-skip"
     input_hash: str
     is_stub: bool
     reason: str
@@ -181,6 +309,8 @@ class Stager:
             save_manifest(manifest, self.manifest_file)
             return report
 
+        ran_gpu_stage_in_process = False
+
         for stage in selected:
             fn = self._resolve_stage_fn(stage)
             stub = bool(getattr(fn, "is_stub", False))
@@ -198,10 +328,56 @@ class Stager:
                 )
                 continue
 
+            log_file = self._stage_log_path(stage)
+
+            if stage == "eval":
+                resolved_config = self.run_dir / "config.resolved.yaml"
+                fork_decision = should_fork_before_eval(
+                    stage,
+                    ran_gpu_stage_in_process=ran_gpu_stage_in_process,
+                    resolved_config=resolved_config,
+                )
+                if fork_decision.should_fork:
+                    cmd = build_eval_child_command(
+                        resolved_config,
+                        to_stage=selected[-1],
+                        runs_dir=self.runs_dir,
+                        force=force,
+                    )
+                    child_env = build_eval_child_env()
+                    handoff_msg = (
+                        "HANDOFF stage=eval re-execing fresh process for pristine VRAM: "
+                        f"{' '.join(cmd)}"
+                    )
+                    self._log_stage_event(log_file, handoff_msg)
+                    print(f"[stager] {handoff_msg}", flush=True)
+                    try:
+                        _exec_eval_child(cmd, child_env)
+                    except OSError as exc:
+                        fallback_msg = f"eval fork unavailable: exec failed ({exc})"
+                        self._log_stage_event(log_file, fallback_msg)
+                        print(f"[stager] {fallback_msg}", file=sys.stderr, flush=True)
+                    else:
+                        # os.execvpe replaces the process in production and never returns.
+                        # If mocked in unit tests, stop here so the parent never runs eval/card.
+                        report.decisions.append(
+                            StageDecision(
+                                stage=stage,
+                                action="forked",
+                                input_hash=in_hash,
+                                is_stub=stub,
+                                reason=fork_decision.reason,
+                            )
+                        )
+                        return report
+                elif fork_decision.unavailable:
+                    fallback_msg = f"eval fork unavailable: {fork_decision.reason}"
+                    self._log_stage_event(log_file, fallback_msg)
+                    print(f"[stager] {fallback_msg}", file=sys.stderr, flush=True)
+
             manifest.mark_running(stage, in_hash)
             save_manifest(manifest, self.manifest_file)
 
-            log_file = self._stage_log_path(stage)
             self._log_stage_event(
                 log_file, f"START stage={stage} input_hash={in_hash[:12]}"
             )
@@ -214,6 +390,8 @@ class Stager:
                 log_path=log_file,
                 backend=self.config.backend,
             )
+            if stage in GPU_STAGES:
+                ran_gpu_stage_in_process = True
             try:
                 result = fn(ctx)
             except StageNotImplementedError as exc:
