@@ -400,8 +400,143 @@ def render_model_card(
         lines.append("```")
         lines.append("")
 
-    # 5. Caveats & Honest Limitations
-    lines.append("## 5. Caveats & Honest Limitations")
+    # Optional 5. Base-Model Comparison (when eval.compare_base=true)
+    base_cmp = scorecard.get("base_comparison")
+    caveats_section_num = 5
+    if isinstance(base_cmp, dict) and base_cmp:
+        caveats_section_num = 6
+        f16_row = next((r for r in rows if r.get("quant") == "f16"), {})
+        probe_counts = base_cmp.get("base_probe_counts") or {}
+        base_sha = str(base_cmp.get("base_sha256") or "n/a")
+        base_sha_short = base_sha[:12] if len(base_sha) > 12 else base_sha
+        bleed_base_rate = base_cmp.get("bleed_base")
+        bleed_base_pct = (
+            base_cmp.get("bleed_base_pct")
+            if base_cmp.get("bleed_base_pct") is not None
+            else (float(bleed_base_rate) * 100.0 if isinstance(bleed_base_rate, (int, float)) else None)
+        )
+        bleed_base_count = base_cmp.get("bleed_base_count")
+        bleed_base_total = base_cmp.get("bleed_base_total", probe_counts.get("ood_prompts"))
+        bleed_base_frac = (
+            f" ({bleed_base_count}/{bleed_base_total})"
+            if bleed_base_count is not None and bleed_base_total is not None
+            else ""
+        )
+        f16_bleed_pct = f16_row.get("bleed_pct")
+        f16_bleed_count = f16_row.get("bleed_count")
+        f16_ood_total = f16_row.get("ood_total")
+        f16_bleed_note = (
+            f"Fine-tuned `f16`: {_fmt_float(f16_bleed_pct, 1)}% ({f16_bleed_count}/{f16_ood_total})"
+            if f16_bleed_pct is not None
+            else "Fine-tuned `f16` bleed n/a"
+        )
+
+        lines.append("## 5. Base-Model Comparison")
+        lines.append("")
+        lines.append(
+            "Comparison between the raw base-model `f16` GGUF and the fine-tuned merged `f16` model "
+            "using the identical system prompt, probes "
+            f"(IPIP={probe_counts.get('ipip_items', 'n/a')}, "
+            f"holdout={probe_counts.get('holdout_prompts', 'n/a')}, "
+            f"OOD={probe_counts.get('ood_prompts', 'n/a')}), "
+            "and deterministic decoding parameters."
+        )
+        lines.append("")
+        lines.append("| Metric | Value | Details |")
+        lines.append("| :--- | ---: | :--- |")
+        lines.append(
+            f"| Base Model ID | `{base_cmp.get('base_model_id', model_id)}` "
+            f"| `{base_cmp.get('base_gguf_path', 'n/a')}` "
+            f"({_fmt_float(base_cmp.get('base_size_gb'), 4)} GB, sha256 `{base_sha_short}`) |"
+        )
+        style_details = (
+            f"Mean cosine ({scorecard.get('embed_model', 'BAAI/bge-small-en-v1.5')}) on held-out prompts"
+        )
+        if base_cmp.get("style_cos_base_vs_gold") is not None:
+            style_details += (
+                f"; Base vs Gold={_fmt_float(base_cmp.get('style_cos_base_vs_gold'), 3)}, "
+                f"`f16` vs Gold={_fmt_float(f16_row.get('style_cos_gold'), 3)}"
+            )
+        lines.append(
+            f"| Style Cos (Base vs `f16`) | {_fmt_float(base_cmp.get('style_cos_base_vs_f16'), 4)} "
+            f"| {style_details} |"
+        )
+        ipip_details = f"Base Big Five scores vs fine-tuned `f16` ({probe_counts.get('ipip_items', 'n/a')} items)"
+        if base_cmp.get("max_trait_delta_base_vs_f16") is not None:
+            ipip_details += (
+                f"; strong flips={_fmt_float(base_cmp.get('ipip_strong_flip_base_vs_f16'), 1)}%, "
+                f"max ΔTrait={_fmt_float(base_cmp.get('max_trait_delta_base_vs_f16'), 3)}"
+            )
+        lines.append(
+            f"| IPIP Flip % (Base vs `f16`) | {_fmt_float(base_cmp.get('ipip_flip_base_vs_f16'), 1)}% "
+            f"| {ipip_details} |"
+        )
+        lines.append(
+            f"| Bleed Rate (Base) | {_fmt_float(bleed_base_pct, 1)}%{bleed_base_frac} "
+            f"| rate={_fmt_float(bleed_base_rate, 4)}; {f16_bleed_note} |"
+        )
+        lines.append("")
+
+        base_pairs = base_cmp.get("qualitative_pairs") or []
+        if base_pairs:
+            lines.append(
+                "Verbatim unedited side-by-side responses (raw base `f16`, fine-tuned `f16`, "
+                "and fine-tuned `Q4_K_M` when available):"
+            )
+            lines.append("")
+            for idx, pair in enumerate(base_pairs, start=1):
+                label = pair.get("label") or pair.get("kind") or f"Pair {idx}"
+                lines.append(f"### 5.{idx}. {label}")
+                lines.append("")
+                lines.append(f"**Prompt:** {pair.get('prompt', '')}")
+                lines.append("")
+                if pair.get("gold_reference"):
+                    lines.append(f"**Gold Held-Out Line:** {pair['gold_reference']}")
+                    lines.append("")
+
+                base_meta = ""
+                f16_meta = ""
+                q4_meta = ""
+                if pair.get("kind") == "ood":
+                    b_matches = pair.get("base_bleed_matches") or []
+                    f_matches = pair.get("f16_bleed_matches") or []
+                    q_matches = pair.get("q4_k_m_bleed_matches") or []
+                    base_meta = (
+                        f" *(bleed={pair.get('base_bleed')}, matches={b_matches})*"
+                        if b_matches
+                        else f" *(bleed={pair.get('base_bleed')})*"
+                    )
+                    f16_meta = (
+                        f" *(bleed={pair.get('f16_bleed')}, matches={f_matches})*"
+                        if f_matches
+                        else f" *(bleed={pair.get('f16_bleed')})*"
+                    )
+                    if pair.get("q4_k_m_response") is not None:
+                        q4_meta = (
+                            f" *(bleed={pair.get('q4_k_m_bleed')}, matches={q_matches})*"
+                            if q_matches
+                            else f" *(bleed={pair.get('q4_k_m_bleed')})*"
+                        )
+
+                lines.append(f"**Base (`f16`) response{base_meta}:**")
+                lines.append("```text")
+                lines.append(str(pair.get("base_response", "")))
+                lines.append("```")
+                lines.append("")
+                lines.append(f"**Fine-tuned `f16` response{f16_meta}:**")
+                lines.append("```text")
+                lines.append(str(pair.get("f16_response", "")))
+                lines.append("```")
+                lines.append("")
+                if pair.get("q4_k_m_response") is not None:
+                    lines.append(f"**Fine-tuned `Q4_K_M` response{q4_meta}:**")
+                    lines.append("```text")
+                    lines.append(str(pair.get("q4_k_m_response", "")))
+                    lines.append("```")
+                    lines.append("")
+
+    # Caveats & Honest Limitations
+    lines.append(f"## {caveats_section_num}. Caveats & Honest Limitations")
     lines.append("")
     lines.append(
         "- **Psychometrics ≠ personality validity:** IPIP-50 Likert self-reports on an LLM do **not** "
@@ -489,5 +624,6 @@ def run_card(ctx: StageContext) -> StageResult:
             "personaforge_sha": pf_sha,
             "sherlock_300_present": sherlock_present,
             "quants_reported": [r["quant"] for r in scorecard.get("rows") or []],
+            "has_base_comparison": bool(scorecard.get("base_comparison")),
         },
     )

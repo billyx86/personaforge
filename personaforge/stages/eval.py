@@ -10,6 +10,7 @@ import socket
 import statistics
 import string
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from typing import Any
 import requests
 
 from personaforge.device import resolve_backend
-from personaforge.io import atomic_write_json
+from personaforge.io import atomic_replace_file, atomic_write_json, sha256_file
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
 
@@ -961,6 +962,375 @@ def _parse_ipip_digit(raw_reply: str, item_id: str) -> int:
     return int(m.group(0))
 
 
+def build_base_gguf_convert_cmd(
+    convert_script: Path,
+    snapshot_dir: Path,
+    tmp_outfile: Path,
+) -> list[str]:
+    """Construct ``convert_hf_to_gguf.py --outtype f16`` argv matching Stage 5 (`export`)."""
+    return [
+        sys.executable,
+        str(convert_script),
+        str(snapshot_dir),
+        "--outtype",
+        "f16",
+        "--outfile",
+        str(tmp_outfile),
+    ]
+
+
+def _has_hf_weights(snapshot_dir: Path) -> bool:
+    """Return True if ``snapshot_dir`` contains ``config.json`` and model weight files."""
+    if not snapshot_dir.is_dir() or not (snapshot_dir / "config.json").is_file():
+        return False
+    return any(snapshot_dir.glob("*.safetensors")) or any(snapshot_dir.glob("*.bin"))
+
+
+def _resolve_hf_snapshot_dir(model_id: str, log_path: Path | None = None) -> Path:
+    """Resolve a local Hugging Face snapshot directory containing raw base weights."""
+    local_candidate = Path(model_id).expanduser()
+    if local_candidate.exists():
+        if _has_hf_weights(local_candidate):
+            _append_log(log_path, f"[eval] resolved local base HF directory: {local_candidate}")
+            return local_candidate
+        raise FileNotFoundError(
+            f"Local base model path {local_candidate} is missing config.json or weight files "
+            "(*.safetensors / *.bin). Provide a complete HF snapshot or set eval.base_gguf_path."
+        )
+
+    try:
+        from huggingface_hub import snapshot_download  # lazy import (CLI-clean)
+    except ImportError as exc:
+        raise RuntimeError(
+            "huggingface_hub is required to resolve the raw HF snapshot for base comparison; "
+            "install huggingface_hub or set eval.base_gguf_path."
+        ) from exc
+
+    # Prefer already-cached local snapshot before touching the network.
+    try:
+        cached = Path(snapshot_download(repo_id=model_id, local_files_only=True))
+        if _has_hf_weights(cached):
+            _append_log(log_path, f"[eval] resolved cached base HF snapshot: {cached}")
+            return cached
+        _append_log(
+            log_path,
+            f"[eval] cached HF snapshot for {model_id!r} at {cached} lacks weight files; "
+            "attempting full snapshot_download.",
+        )
+    except Exception:
+        pass
+
+    try:
+        downloaded = Path(snapshot_download(repo_id=model_id))
+    except Exception as exc:
+        raise RuntimeError(
+            f"Unable to obtain raw HF snapshot for base model {model_id!r}: {exc}. "
+            "Ensure the HF snapshot is cached/accessible or set eval.base_gguf_path."
+        ) from exc
+
+    if not _has_hf_weights(downloaded):
+        raise FileNotFoundError(
+            f"HF snapshot for {model_id!r} at {downloaded} is missing config.json or weight files "
+            "(*.safetensors / *.bin). Ensure the raw snapshot is complete or set eval.base_gguf_path."
+        )
+    _append_log(log_path, f"[eval] resolved base HF snapshot: {downloaded}")
+    return downloaded
+
+
+def _run_logged_convert_subprocess(cmd: list[str], log_path: Path | None) -> float:
+    """Run GGUF converter subprocess, logging output and returning wall-clock seconds."""
+    t0 = time.monotonic()
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as log_fh:
+            log_fh.write(f"\n$ {' '.join(cmd)}\n")
+            log_fh.flush()
+            proc = subprocess.run(
+                cmd,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+            )
+            elapsed = round(time.monotonic() - t0, 4)
+            log_fh.write(f"[exit={proc.returncode} elapsed={elapsed}s]\n")
+            log_fh.flush()
+        if proc.returncode != 0:
+            tail = ""
+            try:
+                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                tail = "\n".join(lines[-20:])
+            except OSError:
+                pass
+            raise RuntimeError(
+                f"Base GGUF conversion failed (exit {proc.returncode}): {' '.join(cmd)}\n"
+                f"Log tail ({log_path}):\n{tail}"
+            )
+        return elapsed
+
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    elapsed = round(time.monotonic() - t0, 4)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Base GGUF conversion failed (exit {proc.returncode}): {' '.join(cmd)}\n"
+            f"Output tail:\n{(proc.stdout or '')[-800:]}"
+        )
+    return elapsed
+
+
+def _resolve_or_convert_base_gguf(
+    *,
+    model_id: str,
+    run_name: str,
+    gguf_dir: Path,
+    llama_dir: Path,
+    configured_base_gguf_path: str | None,
+    log_path: Path | None,
+    snapshot_resolver: Callable[[str, Path | None], Path] | None = None,
+) -> tuple[Path, float | None]:
+    """Return ``(base_f16_gguf_path, conversion_duration_s)`` for base-model comparison."""
+    if configured_base_gguf_path is not None:
+        explicit = Path(configured_base_gguf_path).expanduser()
+        if not explicit.is_file() or explicit.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Configured eval.base_gguf_path not found or empty: {explicit}"
+            )
+        size_bytes = explicit.stat().st_size
+        _append_log(
+            log_path,
+            f"[eval] using configured base GGUF: {explicit} "
+            f"({size_bytes} bytes, {size_bytes / (1024**3):.4f} GB)",
+        )
+        return explicit, None
+
+    convert_script = llama_dir / "convert_hf_to_gguf.py"
+    if not convert_script.is_file():
+        raise FileNotFoundError(
+            f"llama.cpp converter script not found for base GGUF conversion: {convert_script}"
+        )
+
+    resolver = snapshot_resolver or _resolve_hf_snapshot_dir
+    snapshot_dir = resolver(model_id, log_path)
+
+    gguf_dir.mkdir(parents=True, exist_ok=True)
+    base_final = gguf_dir / f"{run_name}-base-f16.gguf"
+    base_tmp = gguf_dir / f"{run_name}-base-f16.gguf.tmp"
+    if base_tmp.exists():
+        base_tmp.unlink()
+
+    convert_cmd = build_base_gguf_convert_cmd(convert_script, snapshot_dir, base_tmp)
+    _append_log(
+        log_path,
+        f"[eval] converting raw HF snapshot {snapshot_dir} -> {base_final} (--outtype f16)",
+    )
+    try:
+        elapsed = _run_logged_convert_subprocess(convert_cmd, log_path)
+        atomic_replace_file(base_tmp, base_final)
+    except BaseException:
+        if base_tmp.exists():
+            base_tmp.unlink(missing_ok=True)
+        raise
+
+    if not base_final.is_file() or base_final.stat().st_size == 0:
+        raise RuntimeError(
+            f"Base GGUF conversion produced missing or empty file at {base_final}"
+        )
+    size_bytes = base_final.stat().st_size
+    _append_log(
+        log_path,
+        f"[eval] converted base f16 GGUF: {base_final} "
+        f"({size_bytes} bytes, {size_bytes / (1024**3):.4f} GB, elapsed={elapsed:.2f}s)",
+    )
+    return base_final, elapsed
+
+
+def _run_generative_probes(
+    srv: Any,
+    *,
+    system_prompt: str,
+    ipip_items: list[IPIPItem],
+    holdout_prompts: list[dict[str, Any]],
+    ood_prompts: list[OODPrompt],
+    tokenizer: Any,
+) -> tuple[dict[str, int], list[str], dict[str, Any], str]:
+    """Run deterministic IPIP, held-out, OOD bleed, and persona probes against ``srv``."""
+    # IPIP-50 (or 10 in smoke_subset) via GBNF root ::= [1-5] on /completion
+    raw_ipip: dict[str, int] = {}
+    for item in ipip_items:
+        msgs = build_ipip_messages(system_prompt, item)
+        rendered = render_chat_prompt(msgs, tokenizer=tokenizer)
+        reply = srv.complete(rendered, max_tokens=1, grammar=IPIP_GBNF_GRAMMAR)
+        raw_ipip[item.item_id] = _parse_ipip_digit(reply, item.item_id)
+
+    # Held-out prompt generations
+    holdout_resps: list[str] = []
+    for hp in holdout_prompts:
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": hp["prompt"]},
+        ]
+        rendered = render_chat_prompt(msgs, tokenizer=tokenizer)
+        reply = srv.complete(rendered, max_tokens=EVAL_MAX_TOKENS)
+        holdout_resps.append(reply.strip())
+
+    # Assistant-bleed OOD probes
+    ood_records: list[dict[str, Any]] = []
+    bleed_hits = 0
+    for ood in ood_prompts:
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": ood.prompt},
+        ]
+        rendered = render_chat_prompt(msgs, tokenizer=tokenizer)
+        reply = srv.complete(rendered, max_tokens=EVAL_MAX_TOKENS).strip()
+        matched = detect_assistant_bleed(reply)
+        has_bleed = len(matched) > 0
+        if has_bleed:
+            bleed_hits += 1
+        ood_records.append(
+            {
+                "prompt_id": ood.prompt_id,
+                "category": ood.category,
+                "prompt": ood.prompt,
+                "response": reply,
+                "bleed": has_bleed,
+                "matched_patterns": matched,
+            }
+        )
+    ood_total = len(ood_prompts)
+    bleed_rate = bleed_hits / max(ood_total, 1)
+    bleed_result: dict[str, Any] = {
+        "bleed_count": bleed_hits,
+        "total": ood_total,
+        "bleed_rate": round(bleed_rate, 6),
+        "bleed_pct": round(bleed_rate * 100.0, 4),
+        "items": ood_records,
+    }
+
+    # Persona qualitative probe (unedited)
+    persona_msgs = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": PERSONA_DIFF_PROMPT},
+    ]
+    persona_rendered = render_chat_prompt(persona_msgs, tokenizer=tokenizer)
+    persona_resp = srv.complete(persona_rendered, max_tokens=EVAL_MAX_TOKENS).strip()
+
+    return raw_ipip, holdout_resps, bleed_result, persona_resp
+
+
+def build_base_comparison(
+    *,
+    base_model_id: str,
+    base_gguf_path: str,
+    base_size_bytes: int,
+    base_sha256: str,
+    conversion_duration_s: float | None,
+    ipip_items: list[IPIPItem],
+    holdout_prompts: list[dict[str, Any]],
+    ood_prompts: list[OODPrompt],
+    base_ipip: dict[str, Any],
+    base_bleed: dict[str, Any],
+    base_holdout_responses: list[str],
+    base_persona_response: str,
+    base_embs: list[list[float]],
+    f16_embs: list[list[float]],
+    gold_embs: list[list[float]],
+    f16_holdout_responses: list[str],
+    f16_persona_response: str,
+    f16_ood_items: list[dict[str, Any]],
+    chosen_ood_idx: int,
+    q4_holdout_responses: list[str] | None = None,
+    q4_persona_response: str | None = None,
+    q4_ood_items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Assemble the additive ``base_comparison`` block for ``scorecard.json``."""
+    cos_base_f16_list = [cosine_similarity(be, fe) for be, fe in zip(base_embs, f16_embs)]
+    cos_base_gold_list = [cosine_similarity(be, ge) for be, ge in zip(base_embs, gold_embs)]
+    mean_cos_base_f16 = sum(cos_base_f16_list) / max(len(cos_base_f16_list), 1)
+    mean_cos_base_gold = sum(cos_base_gold_list) / max(len(cos_base_gold_list), 1)
+
+    has_q4 = (
+        q4_holdout_responses is not None
+        and q4_persona_response is not None
+        and q4_ood_items is not None
+    )
+    base_ood_item = base_bleed["items"][chosen_ood_idx]
+    f16_ood_item = f16_ood_items[chosen_ood_idx]
+    q4_ood_item = q4_ood_items[chosen_ood_idx] if has_q4 and q4_ood_items is not None else None
+
+    qualitative_pairs: list[dict[str, Any]] = [
+        {
+            "kind": "heldout",
+            "label": "Held-out Synthesized Prompt",
+            "prompt": holdout_prompts[0]["prompt"],
+            "gold_reference": holdout_prompts[0]["gold"],
+            "base_response": base_holdout_responses[0],
+            "f16_response": f16_holdout_responses[0],
+            "q4_k_m_response": q4_holdout_responses[0] if has_q4 and q4_holdout_responses is not None else None,
+        },
+        {
+            "kind": "persona",
+            "label": "In-Character Persona Probe",
+            "prompt": PERSONA_DIFF_PROMPT,
+            "gold_reference": None,
+            "base_response": base_persona_response,
+            "f16_response": f16_persona_response,
+            "q4_k_m_response": q4_persona_response if has_q4 else None,
+        },
+        {
+            "kind": "ood",
+            "label": f"Out-of-Distribution Probe ({f16_ood_item['category']})",
+            "prompt_id": f16_ood_item["prompt_id"],
+            "category": f16_ood_item["category"],
+            "prompt": f16_ood_item["prompt"],
+            "gold_reference": None,
+            "base_response": base_ood_item["response"],
+            "base_bleed": base_ood_item["bleed"],
+            "base_bleed_matches": base_ood_item["matched_patterns"],
+            "f16_response": f16_ood_item["response"],
+            "f16_bleed": f16_ood_item["bleed"],
+            "f16_bleed_matches": f16_ood_item["matched_patterns"],
+            "q4_k_m_response": q4_ood_item["response"] if q4_ood_item is not None else None,
+            "q4_k_m_bleed": q4_ood_item["bleed"] if q4_ood_item is not None else None,
+            "q4_k_m_bleed_matches": (
+                q4_ood_item["matched_patterns"] if q4_ood_item is not None else None
+            ),
+        },
+    ]
+
+    return {
+        "base_model_id": base_model_id,
+        "base_gguf_path": base_gguf_path,
+        "base_size_bytes": base_size_bytes,
+        "base_size_gb": round(base_size_bytes / (1024**3), 4),
+        "base_sha256": base_sha256,
+        "base_probe_counts": {
+            "ipip_items": len(ipip_items),
+            "holdout_prompts": len(holdout_prompts),
+            "ood_prompts": len(ood_prompts),
+        },
+        "conversion_duration_s": conversion_duration_s,
+        "style_cos_base_vs_f16": round(mean_cos_base_f16, 6),
+        "style_cos_base_vs_gold": round(mean_cos_base_gold, 6),
+        "ipip_flip_base_vs_f16": base_ipip["flip_pct"],
+        "ipip_item_flips_base_vs_f16": base_ipip["item_flips"],
+        "ipip_strong_flip_base_vs_f16": base_ipip["strong_flip_pct"],
+        "max_trait_delta_base_vs_f16": base_ipip["max_trait_delta"],
+        "bleed_base": base_bleed["bleed_rate"],
+        "bleed_base_pct": base_bleed["bleed_pct"],
+        "bleed_base_count": base_bleed["bleed_count"],
+        "bleed_base_total": base_bleed["total"],
+        "has_q4_k_m": has_q4,
+        "qualitative_pairs": qualitative_pairs,
+    }
+
+
 def run_eval(
     ctx: StageContext,
     *,
@@ -969,6 +1339,7 @@ def run_eval(
     server_factory: Callable[[str, Path], Any] | None = None,
     embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
     tokenizer: Any = None,
+    snapshot_resolver: Callable[[str, Path | None], Path] | None = None,
 ) -> StageResult:
     """Execute Stage 6 (`eval`): f16-as-oracle quantization evaluation scorecard.
 
@@ -1078,13 +1449,14 @@ def run_eval(
             )
 
         with server_cm as srv:
-            # 2. IPIP-50 (or 10 in smoke_subset) via GBNF root ::= [1-5] on /completion
-            raw_ipip: dict[str, int] = {}
-            for item in ipip_items:
-                msgs = build_ipip_messages(cfg.system_prompt, item)
-                rendered = render_chat_prompt(msgs, tokenizer=active_tokenizer)
-                reply = srv.complete(rendered, max_tokens=1, grammar=IPIP_GBNF_GRAMMAR)
-                raw_ipip[item.item_id] = _parse_ipip_digit(reply, item.item_id)
+            raw_ipip, q_holdout_resps, q_bleed, q_persona = _run_generative_probes(
+                srv,
+                system_prompt=cfg.system_prompt,
+                ipip_items=ipip_items,
+                holdout_prompts=holdout_prompts,
+                ood_prompts=ood_prompts,
+                tokenizer=active_tokenizer,
+            )
 
             if quant == "f16":
                 q_ipip = compute_ipip_metrics(ipip_items, raw_ipip)
@@ -1098,68 +1470,74 @@ def run_eval(
                     oracle_trait_means=oracle_ipip_traits,
                 )
             ipip_by_quant[quant] = q_ipip
-
-            # 3. Held-out prompt generations
-            q_holdout_resps: list[str] = []
-            for hp in holdout_prompts:
-                msgs = [
-                    {"role": "system", "content": cfg.system_prompt},
-                    {"role": "user", "content": hp["prompt"]},
-                ]
-                rendered = render_chat_prompt(msgs, tokenizer=active_tokenizer)
-                reply = srv.complete(rendered, max_tokens=EVAL_MAX_TOKENS)
-                q_holdout_resps.append(reply.strip())
             holdout_responses_by_quant[quant] = q_holdout_resps
-
-            # 4. Assistant-bleed OOD probes
-            ood_records: list[dict[str, Any]] = []
-            bleed_hits = 0
-            for ood in ood_prompts:
-                msgs = [
-                    {"role": "system", "content": cfg.system_prompt},
-                    {"role": "user", "content": ood.prompt},
-                ]
-                rendered = render_chat_prompt(msgs, tokenizer=active_tokenizer)
-                reply = srv.complete(rendered, max_tokens=EVAL_MAX_TOKENS).strip()
-                matched = detect_assistant_bleed(reply)
-                has_bleed = len(matched) > 0
-                if has_bleed:
-                    bleed_hits += 1
-                ood_records.append(
-                    {
-                        "prompt_id": ood.prompt_id,
-                        "category": ood.category,
-                        "prompt": ood.prompt,
-                        "response": reply,
-                        "bleed": has_bleed,
-                        "matched_patterns": matched,
-                    }
-                )
-            ood_total = len(ood_prompts)
-            bleed_rate = bleed_hits / max(ood_total, 1)
-            bleed_by_quant[quant] = {
-                "bleed_count": bleed_hits,
-                "total": ood_total,
-                "bleed_rate": round(bleed_rate, 6),
-                "bleed_pct": round(bleed_rate * 100.0, 4),
-                "items": ood_records,
-            }
-
-            # 5. Persona qualitative probe (unedited)
-            persona_msgs = [
-                {"role": "system", "content": cfg.system_prompt},
-                {"role": "user", "content": PERSONA_DIFF_PROMPT},
-            ]
-            persona_rendered = render_chat_prompt(persona_msgs, tokenizer=active_tokenizer)
-            persona_response_by_quant[quant] = srv.complete(
-                persona_rendered, max_tokens=EVAL_MAX_TOKENS
-            ).strip()
+            bleed_by_quant[quant] = q_bleed
+            persona_response_by_quant[quant] = q_persona
 
             _append_log(
                 log_path,
                 f"[eval] quant={quant} ipip_flip={q_ipip['flip_pct']:.2f}% "
                 f"max_dtrait={q_ipip['max_trait_delta']:.3f} "
-                f"bleed={bleed_hits}/{ood_total} ({bleed_rate * 100:.1f}%)",
+                f"bleed={q_bleed['bleed_count']}/{q_bleed['total']} ({q_bleed['bleed_pct']:.1f}%)",
+            )
+
+    # Optional base-model comparison pass (sequential, after quant passes).
+    base_gguf_path: Path | None = None
+    base_conversion_duration_s: float | None = None
+    base_ipip: dict[str, Any] | None = None
+    base_holdout_resps: list[str] | None = None
+    base_bleed: dict[str, Any] | None = None
+    base_persona_resp: str | None = None
+
+    if cfg.eval.compare_base:
+        base_gguf_path, base_conversion_duration_s = _resolve_or_convert_base_gguf(
+            model_id=cfg.model_id,
+            run_name=cfg.name,
+            gguf_dir=gguf_dir,
+            llama_dir=llama_dir,
+            configured_base_gguf_path=cfg.eval.base_gguf_path,
+            log_path=log_path,
+            snapshot_resolver=snapshot_resolver,
+        )
+        _append_log(
+            log_path,
+            f"[eval] --- evaluating base model ({base_gguf_path.name}) ---",
+        )
+        if server_factory is not None:
+            base_server_cm = server_factory("base", base_gguf_path)
+        else:
+            base_server_cm = LlamaServerClient(
+                server_bin=server_bin,
+                model_path=base_gguf_path,
+                ctx_size=cfg.eval.ctx_size,
+                seed=cfg.seed,
+                gpu_id=cfg.gpu_id,
+                backend=chosen_backend,
+                log_path=log_path,
+            )
+
+        with base_server_cm as srv:
+            raw_base_ipip, base_holdout_resps, base_bleed, base_persona_resp = (
+                _run_generative_probes(
+                    srv,
+                    system_prompt=cfg.system_prompt,
+                    ipip_items=ipip_items,
+                    holdout_prompts=holdout_prompts,
+                    ood_prompts=ood_prompts,
+                    tokenizer=active_tokenizer,
+                )
+            )
+            base_ipip = compute_ipip_metrics(
+                ipip_items,
+                raw_base_ipip,
+                oracle_scored_by_id=oracle_ipip_scored,
+                oracle_trait_means=oracle_ipip_traits,
+            )
+            _append_log(
+                log_path,
+                f"[eval] base ipip_flip_vs_f16={base_ipip['flip_pct']:.2f}% "
+                f"max_dtrait={base_ipip['max_trait_delta']:.3f} "
+                f"bleed={base_bleed['bleed_count']}/{base_bleed['total']} ({base_bleed['bleed_pct']:.1f}%)",
             )
 
     # 3b. Held-out style embeddings (CPU, L2-normalized) + surface deltas vs f16
@@ -1299,7 +1677,7 @@ def run_eval(
             }
         )
 
-    scorecard = {
+    scorecard: dict[str, Any] = {
         "schema_version": 1,
         "run_name": cfg.name,
         "model_id": cfg.model_id,
@@ -1323,6 +1701,58 @@ def run_eval(
         },
         "rows": scorecard_rows,
     }
+
+    base_comparison: dict[str, Any] | None = None
+    if (
+        cfg.eval.compare_base
+        and base_gguf_path is not None
+        and base_ipip is not None
+        and base_holdout_resps is not None
+        and base_bleed is not None
+        and base_persona_resp is not None
+    ):
+        base_embs = embedder(base_holdout_resps)
+        base_size_bytes = base_gguf_path.stat().st_size
+        base_sha256 = sha256_file(base_gguf_path)
+        try:
+            base_gguf_display = str(base_gguf_path.relative_to(ctx.run_dir))
+        except ValueError:
+            base_gguf_display = str(base_gguf_path)
+
+        has_q4 = "Q4_K_M" in quants_seq
+        base_comparison = build_base_comparison(
+            base_model_id=cfg.model_id,
+            base_gguf_path=base_gguf_display,
+            base_size_bytes=base_size_bytes,
+            base_sha256=base_sha256,
+            conversion_duration_s=base_conversion_duration_s,
+            ipip_items=ipip_items,
+            holdout_prompts=holdout_prompts,
+            ood_prompts=ood_prompts,
+            base_ipip=base_ipip,
+            base_bleed=base_bleed,
+            base_holdout_responses=base_holdout_resps,
+            base_persona_response=base_persona_resp,
+            base_embs=base_embs,
+            f16_embs=f16_embs,
+            gold_embs=gold_embs,
+            f16_holdout_responses=holdout_responses_by_quant["f16"],
+            f16_persona_response=persona_response_by_quant["f16"],
+            f16_ood_items=f16_ood_items,
+            chosen_ood_idx=chosen_ood_idx,
+            q4_holdout_responses=holdout_responses_by_quant["Q4_K_M"] if has_q4 else None,
+            q4_persona_response=persona_response_by_quant["Q4_K_M"] if has_q4 else None,
+            q4_ood_items=bleed_by_quant["Q4_K_M"]["items"] if has_q4 else None,
+        )
+        scorecard["base_comparison"] = base_comparison
+        _append_log(
+            log_path,
+            f"[eval] base_comparison style_cos_base_vs_f16={base_comparison['style_cos_base_vs_f16']:.4f} "
+            f"ipip_flip_base_vs_f16={base_comparison['ipip_flip_base_vs_f16']:.2f}% "
+            f"bleed_base={base_comparison['bleed_base']:.4f} "
+            f"base_size_gb={base_comparison['base_size_gb']:.4f} "
+            f"base_sha256={base_sha256[:12]}",
+        )
 
     ipip_payload = {
         "oracle_quant": "f16",
@@ -1371,27 +1801,41 @@ def run_eval(
     outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in artifact_paths]
 
     _append_log(log_path, f"[eval] DONE wrote {len(outputs)} eval artifacts to {eval_dir}")
+    telemetry: dict[str, Any] = {
+        "backend": chosen_backend,
+        "quants": quants_seq,
+        "smoke_subset": cfg.eval.smoke_subset,
+        "compare_base": cfg.eval.compare_base,
+        "kld_ctx_size": kld_report.get("kld_ctx_size"),
+        "embed_model": cfg.eval.embed_model,
+        "ipip_items": len(ipip_items),
+        "holdout_prompts": len(holdout_prompts),
+        "ood_prompts": len(ood_prompts),
+        "scorecard_summary": {
+            row["quant"]: {
+                "kld_vs_f16": row["kld_vs_f16"],
+                "ipip_flip_pct": row["ipip_flip_pct"],
+                "max_trait_delta": row["max_trait_delta"],
+                "style_cos_f16": row["style_cos_f16"],
+                "style_cos_gold": row["style_cos_gold"],
+                "bleed_pct": row["bleed_pct"],
+            }
+            for row in scorecard_rows
+        },
+    }
+    if base_comparison is not None:
+        telemetry["base_comparison"] = {
+            "base_model_id": base_comparison["base_model_id"],
+            "base_gguf_path": base_comparison["base_gguf_path"],
+            "base_size_gb": base_comparison["base_size_gb"],
+            "base_sha256": base_comparison["base_sha256"],
+            "conversion_duration_s": base_comparison["conversion_duration_s"],
+            "style_cos_base_vs_f16": base_comparison["style_cos_base_vs_f16"],
+            "ipip_flip_base_vs_f16": base_comparison["ipip_flip_base_vs_f16"],
+            "bleed_base": base_comparison["bleed_base"],
+        }
+
     return StageResult(
         outputs=outputs,
-        telemetry={
-            "backend": chosen_backend,
-            "quants": quants_seq,
-            "smoke_subset": cfg.eval.smoke_subset,
-            "kld_ctx_size": kld_report.get("kld_ctx_size"),
-            "embed_model": cfg.eval.embed_model,
-            "ipip_items": len(ipip_items),
-            "holdout_prompts": len(holdout_prompts),
-            "ood_prompts": len(ood_prompts),
-            "scorecard_summary": {
-                row["quant"]: {
-                    "kld_vs_f16": row["kld_vs_f16"],
-                    "ipip_flip_pct": row["ipip_flip_pct"],
-                    "max_trait_delta": row["max_trait_delta"],
-                    "style_cos_f16": row["style_cos_f16"],
-                    "style_cos_gold": row["style_cos_gold"],
-                    "bleed_pct": row["bleed_pct"],
-                }
-                for row in scorecard_rows
-            },
-        },
+        telemetry=telemetry,
     )
