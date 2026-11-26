@@ -225,9 +225,15 @@ def test_run_eval_mocked_sequential_and_kld_unlink(tmp_path: Path) -> None:
     ppl_bin = bin_dir / "llama-perplexity"
     ppl_bin.write_text(
         "#!/usr/bin/env python3\n"
-        "import sys\n"
+        "import os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
+        "if os.environ.get('CUDA_VISIBLE_DEVICES') == '':\n"
+        "    assert args[args.index('-ngl') + 1] == '0', f'Expected -ngl 0 on CPU: {args}'\n"
+        "    assert args[args.index('--fit') + 1] == 'off', f'Expected --fit off on CPU: {args}'\n"
+        "else:\n"
+        "    assert '-ngl' not in args, f'Unexpected -ngl on GPU: {args}'\n"
+        "    assert args[args.index('--fit') + 1] == 'on', f'Expected --fit on on GPU: {args}'\n"
         "kld_path = Path(args[args.index('--kl-divergence-base') + 1])\n"
         "if '--kl-divergence' in args:\n"
         "    assert kld_path.is_file() and kld_path.stat().st_size > 16\n"
@@ -391,6 +397,8 @@ def test_llama_server_client_http_roundtrip_and_clean_shutdown(tmp_path: Path) -
         "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
         "args = sys.argv[1:]\n"
         "port = int(args[args.index('--port') + 1])\n"
+        "assert '-ngl' not in args, f'Unexpected -ngl on GPU: {args}'\n"
+        "assert args[args.index('--fit') + 1] == 'on', f'Expected --fit on, got {args}'\n"
         "assert args[args.index('--seed') + 1] == '42'\n"
         "assert args[args.index('--temp') + 1] == '0.0'\n"
         "assert args[args.index('--top-k') + 1] == '1'\n"
@@ -893,5 +901,97 @@ def test_build_base_comparison_unit_math() -> None:
     assert bc["bleed_base"] == pytest.approx(0.1)
     assert bc["base_size_gb"] == pytest.approx(1.0)
     assert bc["has_q4_k_m"] is False
+
+
+def test_run_eval_logs_memory_summary_for_cuda_and_cpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify eval logs f16 GGUF size MiB, free VRAM MiB (cuda or None), and mode (fit=on / ngl=0)."""
+    import sys
+    import types
+
+    from personaforge.stages import eval as eval_stage
+
+    def _run_case(backend: str, *, free_mib: int | None) -> str:
+        run_name = f"eval-memlog-{backend}"
+        cfg = load_config(
+            cli_overrides={
+                "name": run_name,
+                "gpu_id": 0,
+                "quants": ["f16"],
+                "eval": {"smoke_subset": True},
+            }
+        )
+        run_dir = tmp_path / run_name
+        gguf_dir = run_dir / "gguf"
+        gguf_dir.mkdir(parents=True)
+        # 2.0 MiB f16 GGUF
+        (gguf_dir / f"{run_name}-f16.gguf").write_bytes(b"X" * (2 * 1024 * 1024))
+        atomic_write_jsonl(
+            run_dir / "data" / "eval_sft.jsonl",
+            [
+                {
+                    "text": "row " * 40,
+                    "messages": [
+                        {"role": "system", "content": cfg.system_prompt},
+                        {"role": "user", "content": "Q?"},
+                        {"role": "assistant", "content": "A."},
+                    ],
+                }
+            ],
+        )
+        atomic_write_text(run_dir / "eval" / "holdout_eval.txt", "word " * 300)
+
+        monkeypatch.setattr(
+            eval_stage,
+            "resolve_backend",
+            lambda **_kw: {"backend": backend, "free_mib": free_mib, "reason": f"test {backend}"},
+        )
+        if backend == "cuda" and free_mib is not None:
+            fake_cuda = types.SimpleNamespace(
+                is_available=lambda: True,
+                device_count=lambda: 1,
+                mem_get_info=lambda idx: (free_mib * 1024 * 1024, 24576 * 1024 * 1024),
+            )
+            monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=fake_cuda))
+
+        class _MockSrv:
+            def __enter__(self) -> "_MockSrv":
+                return self
+
+            def complete(self, _p: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
+                return "4" if grammar is not None else "Holmes."
+
+            def __exit__(self, *_a: Any) -> None:
+                pass
+
+        log_path = run_dir / "logs" / "eval.log"
+        ctx = StageContext(
+            config=cfg,
+            run_dir=run_dir,
+            manifest=init_manifest(cfg.name),
+            log_path=log_path,
+        )
+        run_eval(
+            ctx,
+            kld_runner=lambda **_kw: {
+                "kld_ctx_size": 128,
+                "per_quant": {"f16": {"mean_kld": 0.0, "ppl": 10.0, "ppl_se": 0.1}},
+            },
+            server_factory=lambda _q, _p: _MockSrv(),
+            embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+            tokenizer=object(),
+        )
+        return log_path.read_text(encoding="utf-8")
+
+    cuda_log = _run_case("cuda", free_mib=16384)
+    assert "f16_gguf_mib=2.0" in cuda_log
+    assert "free_vram_mib=16384" in cuda_log
+    assert "mode=fit=on" in cuda_log
+
+    cpu_log = _run_case("cpu", free_mib=None)
+    assert "f16_gguf_mib=2.0" in cpu_log
+    assert "free_vram_mib=None" in cpu_log
+    assert "mode=ngl=0" in cpu_log
 
 
