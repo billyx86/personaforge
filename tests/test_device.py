@@ -159,9 +159,11 @@ def test_config_and_cli_backend_validation(tmp_path: Path) -> None:
     assert bad.exit_code != 0
 
 
-def test_eval_cpu_backend_passes_ngl_zero_to_llama_server_and_perplexity(tmp_path: Path) -> None:
-    """Verify both llama-server and llama-perplexity receive -ngl 0 on CPU backend."""
-    # 1. llama-server with backend="cpu" must pass -ngl 0
+def test_eval_cpu_backend_passes_ngl_zero_and_fit_off_to_llama_server_and_perplexity(
+    tmp_path: Path,
+) -> None:
+    """Verify both llama-server and llama-perplexity receive -ngl 0 and --fit off on CPU backend."""
+    # 1. llama-server with backend="cpu" must pass -ngl 0 and --fit off
     fake_server = tmp_path / "fake-llama-server"
     fake_server.write_text(
         "#!/usr/bin/env python3\n"
@@ -169,6 +171,7 @@ def test_eval_cpu_backend_passes_ngl_zero_to_llama_server_and_perplexity(tmp_pat
         "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
         "args = sys.argv[1:]\n"
         "assert args[args.index('-ngl') + 1] == '0', f'Expected -ngl 0, got {args}'\n"
+        "assert args[args.index('--fit') + 1] == 'off', f'Expected --fit off, got {args}'\n"
         "assert os.environ.get('CUDA_VISIBLE_DEVICES') == '', f'Expected empty CUDA_VISIBLE_DEVICES'\n"
         "port = int(args[args.index('--port') + 1])\n"
         "class H(BaseHTTPRequestHandler):\n"
@@ -199,7 +202,7 @@ def test_eval_cpu_backend_passes_ngl_zero_to_llama_server_and_perplexity(tmp_pat
     ) as client:
         assert client.complete("prompt", max_tokens=1, grammar=IPIP_GBNF_GRAMMAR) == "3"
 
-    # 2. llama-perplexity with backend="cpu" must pass -ngl 0 on BOTH f16 and quant passes
+    # 2. llama-perplexity with backend="cpu" must pass -ngl 0 and --fit off on BOTH f16 and quant passes
     fake_ppl = tmp_path / "fake-llama-perplexity"
     fake_ppl.write_text(
         "#!/usr/bin/env python3\n"
@@ -207,6 +210,7 @@ def test_eval_cpu_backend_passes_ngl_zero_to_llama_server_and_perplexity(tmp_pat
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
         "assert args[args.index('-ngl') + 1] == '0', f'Expected -ngl 0, got {args}'\n"
+        "assert args[args.index('--fit') + 1] == 'off', f'Expected --fit off, got {args}'\n"
         "assert os.environ.get('CUDA_VISIBLE_DEVICES') == '', f'Expected empty CUDA_VISIBLE_DEVICES'\n"
         "kld_path = Path(args[args.index('--kl-divergence-base') + 1])\n"
         "if '--kl-divergence' in args:\n"
@@ -242,3 +246,92 @@ def test_eval_cpu_backend_passes_ngl_zero_to_llama_server_and_perplexity(tmp_pat
     )
     assert report["per_quant"]["f16"]["mean_kld"] == 0.0
     assert report["per_quant"]["Q4_K_M"]["mean_kld"] == pytest.approx(0.01)
+
+
+def test_eval_gpu_backend_passes_fit_on_without_ngl_to_llama_server_and_perplexity(
+    tmp_path: Path,
+) -> None:
+    """Verify both llama-server and llama-perplexity receive --fit on and NO -ngl on GPU backend."""
+    # 1. llama-server with backend="cuda" must pass --fit on and omit -ngl
+    fake_server = tmp_path / "fake-llama-server-gpu"
+    fake_server.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "args = sys.argv[1:]\n"
+        "assert '-ngl' not in args and '--n-gpu-layers' not in args, f'Unexpected -ngl in {args}'\n"
+        "assert args[args.index('--fit') + 1] == 'on', f'Expected --fit on, got {args}'\n"
+        "assert os.environ.get('CUDA_VISIBLE_DEVICES') == '1', f'Expected CUDA_VISIBLE_DEVICES=1'\n"
+        "port = int(args[args.index('--port') + 1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(b'{}')\n"
+        "    def do_POST(self):\n"
+        "        self.rfile.read(int(self.headers.get('Content-Length', 0)))\n"
+        "        self.send_response(200); self.end_headers()\n"
+        "        self.wfile.write(json.dumps({'content': '4'}).encode())\n"
+        "HTTPServer(('127.0.0.1', port), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+    fake_server.chmod(fake_server.stat().st_mode | stat.S_IXUSR)
+
+    fake_model = tmp_path / "model.gguf"
+    fake_model.write_bytes(b"GGUF")
+
+    with LlamaServerClient(
+        server_bin=fake_server,
+        model_path=fake_model,
+        ctx_size=512,
+        seed=42,
+        gpu_id=1,
+        backend="cuda",
+        log_path=tmp_path / "server-gpu.log",
+        startup_timeout_s=15.0,
+    ) as client:
+        assert client.complete("prompt", max_tokens=1, grammar=IPIP_GBNF_GRAMMAR) == "4"
+
+    # 2. llama-perplexity with backend="cuda" must pass --fit on and omit -ngl on BOTH passes
+    fake_ppl = tmp_path / "fake-llama-perplexity-gpu"
+    fake_ppl.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "assert '-ngl' not in args and '--n-gpu-layers' not in args, f'Unexpected -ngl in {args}'\n"
+        "assert args[args.index('--fit') + 1] == 'on', f'Expected --fit on, got {args}'\n"
+        "assert os.environ.get('CUDA_VISIBLE_DEVICES') == '1', f'Expected CUDA_VISIBLE_DEVICES=1'\n"
+        "kld_path = Path(args[args.index('--kl-divergence-base') + 1])\n"
+        "if '--kl-divergence' in args:\n"
+        "    print('Mean PPL(Q) : 11.2 ± 0.1')\n"
+        "    print('Mean PPL(base) : 11.0 ± 0.1')\n"
+        "    print('Mean KLD: 0.0120 ± 0.0010')\n"
+        "else:\n"
+        "    kld_path.write_bytes(b'L' * 64)\n"
+        "    print('Final estimate: PPL = 11.0 +/- 0.1')\n",
+        encoding="utf-8",
+    )
+    fake_ppl.chmod(fake_ppl.stat().st_mode | stat.S_IXUSR)
+
+    holdout = tmp_path / "holdout-gpu.txt"
+    holdout.write_text("word " * 300, encoding="utf-8")
+    f16_gguf = tmp_path / "m-gpu-f16.gguf"
+    q4_gguf = tmp_path / "m-gpu-Q4_K_M.gguf"
+    f16_gguf.write_bytes(b"F16")
+    q4_gguf.write_bytes(b"Q4")
+
+    report = _compute_kld_all_quants(
+        perplexity_bin=fake_ppl,
+        gguf_by_quant={"f16": f16_gguf, "Q4_K_M": q4_gguf},
+        quants_ordered=["f16", "Q4_K_M"],
+        holdout_eval_path=holdout,
+        eval_dir=tmp_path,
+        run_name="gpu-kld",
+        ctx_size=512,
+        gpu_id=1,
+        backend="cuda",
+        tokenizer=None,
+        log_path=tmp_path / "ppl-gpu.log",
+    )
+    assert report["per_quant"]["f16"]["mean_kld"] == 0.0
+    assert report["per_quant"]["Q4_K_M"]["mean_kld"] == pytest.approx(0.012)

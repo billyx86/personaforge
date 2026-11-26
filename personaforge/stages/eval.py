@@ -480,6 +480,39 @@ def build_ipip_messages(system_prompt: str, item: IPIPItem) -> list[dict[str, st
     ]
 
 
+def _llama_backend_args(backend: str) -> list[str]:
+    """Return llama.cpp offload/fitting flags for the resolved backend.
+
+    GPU backend enables ``--fit on`` without ``-ngl`` so llama.cpp can auto-fit
+    layers to available VRAM (setting ``-ngl`` disables ``--fit``).
+    CPU backend forces ``-ngl 0 --fit off``.
+    """
+    if backend == "cpu":
+        return ["-ngl", "0", "--fit", "off"]
+    return ["--fit", "on"]
+
+
+def _probe_eval_free_vram_mib(gpu_id: int) -> int | None:
+    """Query free CUDA VRAM in MiB via ``torch.cuda.mem_get_info`` on ``gpu_id``."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        device_idx = gpu_id
+        count_fn = getattr(torch.cuda, "device_count", None)
+        if callable(count_fn):
+            count = int(count_fn())
+            if count <= 0:
+                return None
+            if device_idx >= count and count == 1 and os.environ.get("CUDA_VISIBLE_DEVICES"):
+                device_idx = 0
+        free_bytes, _total_bytes = torch.cuda.mem_get_info(device_idx)
+        return int(free_bytes // (1024 * 1024))
+    except Exception:
+        return None
+
+
 def _pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -519,7 +552,6 @@ class LlamaServerClient:
     def __enter__(self) -> "LlamaServerClient":
         self.port = _pick_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
-        ngl = "0" if self.backend == "cpu" else "99"
         cmd = [
             str(self.server_bin),
             "-m",
@@ -530,8 +562,7 @@ class LlamaServerClient:
             str(self.port),
             "-c",
             str(self.ctx_size),
-            "-ngl",
-            ngl,
+            *_llama_backend_args(self.backend),
             "-np",
             "1",
             "--seed",
@@ -718,7 +749,7 @@ def _compute_kld_all_quants(
     # Apply conservative 10% safety factor for slight HF-vs-GGUF tokenization differences.
     kld_ctx = _select_kld_ctx_size(int(est_tokens * 0.90), ctx_size)
     kld_base_file = eval_dir / f"{run_name}-f16.kld.tmp"
-    ngl = "0" if backend == "cpu" else "99"
+    backend_args = _llama_backend_args(backend)
 
     per_quant: dict[str, dict[str, Any]] = {}
     try:
@@ -737,8 +768,7 @@ def _compute_kld_all_quants(
                 str(kld_ctx),
                 "-b",
                 str(kld_ctx),
-                "-ngl",
-                ngl,
+                *backend_args,
                 "--kl-divergence-base",
                 str(kld_base_file),
             ]
@@ -794,8 +824,7 @@ def _compute_kld_all_quants(
                 str(kld_ctx),
                 "-b",
                 str(kld_ctx),
-                "-ngl",
-                ngl,
+                *backend_args,
                 "--kl-divergence-base",
                 str(kld_base_file),
                 "--kl-divergence",
@@ -1380,6 +1409,14 @@ def run_eval(
                 f"Missing or empty GGUF artifact for {q}: {gpath}; run stage 'export' first."
             )
         gguf_by_quant[q] = gpath
+
+    f16_size_mib = gguf_by_quant["f16"].stat().st_size / (1024 * 1024)
+    eval_free_vram_mib = _probe_eval_free_vram_mib(cfg.gpu_id) if chosen_backend == "cuda" else None
+    eval_mode = "fit=on" if chosen_backend == "cuda" else "ngl=0"
+    _append_log(
+        log_path,
+        f"[eval] memory: f16_gguf_mib={f16_size_mib:.1f} free_vram_mib={eval_free_vram_mib} mode={eval_mode}",
+    )
 
     holdout_eval_path = eval_dir / "holdout_eval.txt"
     holdout_prompts = _load_holdout_prompts(ctx.run_dir, smoke_subset=cfg.eval.smoke_subset)
