@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import gc
+import logging
 import os
 import resource
 import shutil
 from pathlib import Path
 from typing import Any
 
-from personaforge.device import resolve_backend
+from personaforge.device import release_cuda_memory, resolve_backend
 from personaforge.io import atomic_dir_replace
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
+
+logger = logging.getLogger(__name__)
 
 REQUIRED_MERGED_FILES: tuple[str, ...] = (
     "config.json",
@@ -203,6 +205,7 @@ def run_merge(ctx: StageContext) -> StageResult:
     base_model = None
     peft_model = None
     tokenizer = None
+    reloaded_tokenizer = None
     torch_mod = None
     save_method = "merged_16bit"
 
@@ -270,7 +273,21 @@ def run_merge(ctx: StageContext) -> StageResult:
             tokenizer.save_pretrained(str(merged_tmp_dir))
 
         verify_merged_artifacts(merged_tmp_dir)
-        reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
+        try:
+            reloaded_tokenizer = AutoTokenizer.from_pretrained(
+                str(merged_tmp_dir),
+                fix_mistral_regex=True,
+            )
+            logger.debug(
+                "Loaded merged tokenizer from %s with fix_mistral_regex=True",
+                merged_tmp_dir,
+            )
+        except TypeError:
+            reloaded_tokenizer = AutoTokenizer.from_pretrained(str(merged_tmp_dir))
+            logger.debug(
+                "Loaded merged tokenizer from %s without fix_mistral_regex (TypeError fallback)",
+                merged_tmp_dir,
+            )
         template_check = assert_chat_template_roundtrip(
             reloaded_tokenizer,
             cfg.system_prompt,
@@ -300,9 +317,9 @@ def run_merge(ctx: StageContext) -> StageResult:
         peft_model = None
         base_model = None
         tokenizer = None
-        gc.collect()
-        if use_cuda and torch_mod is not None and torch_mod.cuda.is_available():
-            torch_mod.cuda.empty_cache()
+        reloaded_tokenizer = None
+        torch_mod = None
+        release_cuda_memory(log_path=ctx.log_path)
 
     merged_files = sorted(p for p in merged_final_dir.rglob("*") if p.is_file())
     outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in merged_files]

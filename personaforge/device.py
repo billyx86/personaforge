@@ -5,7 +5,9 @@ Import-clean: never imports ``torch`` or any ML stack library at module import t
 
 from __future__ import annotations
 
+import gc
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -147,3 +149,93 @@ def resolve_backend(
     }
     _append_log(log_path, f"[device] backend=cpu ({result['reason']})")
     return result
+
+
+def _safe_append_log(log_path: Path | str | None, message: str) -> None:
+    try:
+        _append_log(log_path, message)
+    except Exception:
+        pass
+
+
+def _read_cuda_reserved_bytes(cuda: Any) -> int | None:
+    """Return current PyTorch CUDA caching-allocator reserved bytes, or None."""
+    try:
+        fn = getattr(cuda, "memory_reserved", None)
+        if callable(fn):
+            return int(fn())
+    except Exception:
+        return None
+    return None
+
+
+def release_cuda_memory(log_path: Path | str | None = None) -> int:
+    """Best-effort release of Python garbage and PyTorch CUDA cached memory.
+
+    Import-clean and defensive:
+    - Never imports ``torch`` eagerly; if ``torch`` is not already in
+      ``sys.modules``, only ``gc.collect()`` runs and ``0`` is returned.
+    - If ``torch`` is imported but CUDA is unavailable or uninitialized, only
+      ``gc.collect()`` runs and ``0`` is returned (never initializes CUDA).
+    - Never raises under any failure mode; logs honestly (including
+      ``released 0 MiB`` when unmeasurable or nothing was freed).
+
+    Returns the measured released CUDA memory in MiB (``0`` if unavailable or
+    not measurable).
+    """
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        gc.collect()
+        _safe_append_log(log_path, "[vram] released 0 MiB (torch not imported)")
+        return 0
+
+    cuda = getattr(torch_mod, "cuda", None)
+    if cuda is None:
+        gc.collect()
+        _safe_append_log(log_path, "[vram] released 0 MiB (torch.cuda unavailable)")
+        return 0
+
+    try:
+        is_available_fn = getattr(cuda, "is_available", None)
+        cuda_available = bool(is_available_fn()) if callable(is_available_fn) else False
+    except Exception:
+        cuda_available = False
+
+    if not cuda_available:
+        gc.collect()
+        _safe_append_log(log_path, "[vram] released 0 MiB (CUDA unavailable)")
+        return 0
+
+    try:
+        is_init_fn = getattr(cuda, "is_initialized", None)
+        if callable(is_init_fn) and not bool(is_init_fn()):
+            gc.collect()
+            _safe_append_log(log_path, "[vram] released 0 MiB (CUDA not initialized)")
+            return 0
+    except Exception:
+        pass
+
+    before_bytes = _read_cuda_reserved_bytes(cuda)
+    gc.collect()
+
+    for op_name in ("synchronize", "empty_cache", "ipc_collect"):
+        op = getattr(cuda, op_name, None)
+        if callable(op):
+            try:
+                op()
+            except Exception:
+                pass
+
+    after_bytes = _read_cuda_reserved_bytes(cuda)
+    if before_bytes is not None and after_bytes is not None:
+        released_mib = max(0, (before_bytes - after_bytes) // (1024 * 1024))
+        before_mib = before_bytes // (1024 * 1024)
+        after_mib = after_bytes // (1024 * 1024)
+        _safe_append_log(
+            log_path,
+            f"[vram] released {released_mib} MiB (reserved {before_mib} -> {after_mib} MiB)",
+        )
+        return released_mib
+
+    _safe_append_log(log_path, "[vram] released 0 MiB (CUDA memory not measurable)")
+    return 0

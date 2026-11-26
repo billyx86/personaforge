@@ -13,7 +13,6 @@ back cleanly to ``transformers.AutoModelForCausalLM``.
 
 from __future__ import annotations
 
-import gc
 import json
 import os
 import random
@@ -24,7 +23,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from personaforge.device import resolve_backend
+from personaforge.device import release_cuda_memory, resolve_backend
 from personaforge.io import atomic_write_jsonl, atomic_write_text
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -696,12 +695,8 @@ class _InProcessReversePromptGenerator:
                 pass
         self.model = None
         self.tokenizer = None
-        gc.collect()
-        if self.resolved_backend == "cuda" and self._torch is not None and self._torch.cuda.is_available():
-            try:
-                self._torch.cuda.empty_cache()
-            except Exception:
-                pass
+        self._torch = None
+        release_cuda_memory(log_path=self.log_path)
 
 
 def _load_replay_pairs(
@@ -921,178 +916,182 @@ def run_synth(
     peak_vram_mib: float | None = None
     active_tokenizer = tokenizer
 
-    if generator_fn is not None:
-        pairs, rejected = synthesize_reverse_prompts(
-            all_split_records,
-            generate_fn=generator_fn,
-            k_prompts=cfg.synth.k_prompts,
-            temperature=cfg.synth.temperature,
-            max_retries=cfg.synth.max_retries,
-            log_path=ctx.log_path,
-        )
-    else:
-        with _InProcessReversePromptGenerator(
-            model_id=cfg.model_id,
-            gpu_id=cfg.gpu_id,
-            max_seq_length=cfg.train.max_seq_length,
-            load_in_4bit=cfg.train.load_in_4bit,
-            backend=ctx.backend or cfg.backend,
-            log_path=ctx.log_path,
-        ) as gen:
-            backend = gen.backend
-            active_tokenizer = gen.tokenizer
-
-            def _gen_call(line_text: str, k: int, temp: float) -> str:
-                return gen.generate(
-                    line_text,
-                    k_prompts=k,
-                    temperature=temp,
-                    max_new_tokens=128,
-                    timeout_s=300.0,
-                )
-
+    try:
+        if generator_fn is not None:
             pairs, rejected = synthesize_reverse_prompts(
                 all_split_records,
-                generate_fn=_gen_call,
+                generate_fn=generator_fn,
                 k_prompts=cfg.synth.k_prompts,
                 temperature=cfg.synth.temperature,
                 max_retries=cfg.synth.max_retries,
                 log_path=ctx.log_path,
             )
-        peak_vram_mib = gen.peak_vram_mib
+        else:
+            with _InProcessReversePromptGenerator(
+                model_id=cfg.model_id,
+                gpu_id=cfg.gpu_id,
+                max_seq_length=cfg.train.max_seq_length,
+                load_in_4bit=cfg.train.load_in_4bit,
+                backend=ctx.backend or cfg.backend,
+                log_path=ctx.log_path,
+            ) as gen:
+                backend = gen.backend
+                active_tokenizer = gen.tokenizer
 
-    train_char_pairs = [p for p in pairs if p["split"] == "train"]
-    holdout_char_pairs = [p for p in pairs if p["split"] == "holdout"]
-    if not train_char_pairs:
-        raise RuntimeError(
-            "Synthesis produced 0 accepted training pairs. Inspect data/synth_rejected.jsonl."
+                def _gen_call(line_text: str, k: int, temp: float) -> str:
+                    return gen.generate(
+                        line_text,
+                        k_prompts=k,
+                        temperature=temp,
+                        max_new_tokens=128,
+                        timeout_s=300.0,
+                    )
+
+                pairs, rejected = synthesize_reverse_prompts(
+                    all_split_records,
+                    generate_fn=_gen_call,
+                    k_prompts=cfg.synth.k_prompts,
+                    temperature=cfg.synth.temperature,
+                    max_retries=cfg.synth.max_retries,
+                    log_path=ctx.log_path,
+                )
+            peak_vram_mib = gen.peak_vram_mib
+
+        train_char_pairs = [p for p in pairs if p["split"] == "train"]
+        holdout_char_pairs = [p for p in pairs if p["split"] == "holdout"]
+        if not train_char_pairs:
+            raise RuntimeError(
+                "Synthesis produced 0 accepted training pairs. Inspect data/synth_rejected.jsonl."
+            )
+
+        # Replay mixing: N_replay = round(N_char * r / (1 - r)) -> round(N_char / 3) for r=0.25.
+        replay_ratio = cfg.synth.replay_ratio
+        n_replay = (
+            round(len(train_char_pairs) * replay_ratio / (1.0 - replay_ratio))
+            if replay_ratio > 0.0
+            else 0
         )
+        replay_sys = cfg.synth.replay_system_prompt or cfg.replay_system_prompt
+        if replay_loader is not None:
+            replay_pairs = replay_loader(n_replay)
+        else:
+            replay_pairs = _load_replay_pairs(
+                dataset_id=cfg.synth.replay_dataset,
+                n_replay=n_replay,
+                seed=cfg.seed,
+                max_tokens=512,
+                tokenizer=active_tokenizer,
+                log_path=ctx.log_path,
+            )
 
-    # Replay mixing: N_replay = round(N_char * r / (1 - r)) -> round(N_char / 3) for r=0.25.
-    replay_ratio = cfg.synth.replay_ratio
-    n_replay = (
-        round(len(train_char_pairs) * replay_ratio / (1.0 - replay_ratio))
-        if replay_ratio > 0.0
-        else 0
-    )
-    replay_sys = cfg.synth.replay_system_prompt or cfg.replay_system_prompt
-    if replay_loader is not None:
-        replay_pairs = replay_loader(n_replay)
-    else:
-        replay_pairs = _load_replay_pairs(
-            dataset_id=cfg.synth.replay_dataset,
-            n_replay=n_replay,
-            seed=cfg.seed,
-            max_tokens=512,
+        mask_markers = {
+            "instruction_part": INSTRUCTION_PART,
+            "response_part": RESPONSE_PART,
+        }
+
+        train_sft_rows: list[dict[str, Any]] = []
+        for p in train_char_pairs:
+            packed = pack_chatml_sample(
+                cfg.system_prompt,
+                p["user"],
+                p["assistant"],
+                tokenizer=active_tokenizer,
+            )
+            train_sft_rows.append(
+                {
+                    "text": packed,
+                    "messages": [
+                        {"role": "system", "content": cfg.system_prompt},
+                        {"role": "user", "content": p["user"]},
+                        {"role": "assistant", "content": p["assistant"]},
+                    ],
+                    "source": "character",
+                    "line_id": str(p["line_id"]),
+                    "assistant_mask_markers": mask_markers,
+                }
+            )
+
+        for idx, rp in enumerate(replay_pairs):
+            packed = pack_chatml_sample(
+                replay_sys,
+                rp["user"],
+                rp["assistant"],
+                tokenizer=active_tokenizer,
+            )
+            train_sft_rows.append(
+                {
+                    "text": packed,
+                    "messages": [
+                        {"role": "system", "content": replay_sys},
+                        {"role": "user", "content": rp["user"]},
+                        {"role": "assistant", "content": rp["assistant"]},
+                    ],
+                    "source": "replay",
+                    "line_id": f"replay-{idx}",
+                    "assistant_mask_markers": mask_markers,
+                }
+            )
+
+        rng = random.Random(cfg.seed)
+        rng.shuffle(train_sft_rows)
+
+        eval_sft_rows: list[dict[str, Any]] = []
+        for p in holdout_char_pairs:
+            packed = pack_chatml_sample(
+                cfg.system_prompt,
+                p["user"],
+                p["assistant"],
+                tokenizer=active_tokenizer,
+            )
+            eval_sft_rows.append(
+                {
+                    "text": packed,
+                    "messages": [
+                        {"role": "system", "content": cfg.system_prompt},
+                        {"role": "user", "content": p["user"]},
+                        {"role": "assistant", "content": p["assistant"]},
+                    ],
+                    "source": "holdout",
+                    "line_id": str(p["line_id"]),
+                    "assistant_mask_markers": mask_markers,
+                }
+            )
+
+        # Holdout KLD evaluation corpus (~2-4K tokens of held-out ChatML turns, NEVER trained on).
+        holdout_eval_text, holdout_eval_tokens = build_holdout_eval_text(
+            eval_sft_rows,
+            max_tokens=4000,
             tokenizer=active_tokenizer,
-            log_path=ctx.log_path,
         )
 
-    mask_markers = {
-        "instruction_part": INSTRUCTION_PART,
-        "response_part": RESPONSE_PART,
-    }
+        pairs_path = atomic_write_jsonl(data_dir / "synth_pairs.jsonl", pairs)
+        rejected_path = atomic_write_jsonl(data_dir / "synth_rejected.jsonl", rejected)
+        train_sft_path = atomic_write_jsonl(data_dir / "train_sft.jsonl", train_sft_rows)
+        eval_sft_path = atomic_write_jsonl(data_dir / "eval_sft.jsonl", eval_sft_rows)
+        holdout_eval_path = atomic_write_text(eval_dir / "holdout_eval.txt", holdout_eval_text)
 
-    train_sft_rows: list[dict[str, Any]] = []
-    for p in train_char_pairs:
-        packed = pack_chatml_sample(
-            cfg.system_prompt,
-            p["user"],
-            p["assistant"],
-            tokenizer=active_tokenizer,
-        )
-        train_sft_rows.append(
-            {
-                "text": packed,
-                "messages": [
-                    {"role": "system", "content": cfg.system_prompt},
-                    {"role": "user", "content": p["user"]},
-                    {"role": "assistant", "content": p["assistant"]},
-                ],
-                "source": "character",
-                "line_id": str(p["line_id"]),
-                "assistant_mask_markers": mask_markers,
-            }
+        _append_log(
+            ctx.log_path,
+            f"[synth] DONE backend={backend} train_char_pairs={len(train_char_pairs)} "
+            f"replay_pairs={len(replay_pairs)} eval_pairs={len(eval_sft_rows)} "
+            f"rejected={len(rejected)} holdout_eval_tokens={holdout_eval_tokens} "
+            f"peak_vram_mib={peak_vram_mib}",
         )
 
-    for idx, rp in enumerate(replay_pairs):
-        packed = pack_chatml_sample(
-            replay_sys,
-            rp["user"],
-            rp["assistant"],
-            tokenizer=active_tokenizer,
-        )
-        train_sft_rows.append(
-            {
-                "text": packed,
-                "messages": [
-                    {"role": "system", "content": replay_sys},
-                    {"role": "user", "content": rp["user"]},
-                    {"role": "assistant", "content": rp["assistant"]},
-                ],
-                "source": "replay",
-                "line_id": f"replay-{idx}",
-                "assistant_mask_markers": mask_markers,
-            }
-        )
-
-    rng = random.Random(cfg.seed)
-    rng.shuffle(train_sft_rows)
-
-    eval_sft_rows: list[dict[str, Any]] = []
-    for p in holdout_char_pairs:
-        packed = pack_chatml_sample(
-            cfg.system_prompt,
-            p["user"],
-            p["assistant"],
-            tokenizer=active_tokenizer,
-        )
-        eval_sft_rows.append(
-            {
-                "text": packed,
-                "messages": [
-                    {"role": "system", "content": cfg.system_prompt},
-                    {"role": "user", "content": p["user"]},
-                    {"role": "assistant", "content": p["assistant"]},
-                ],
-                "source": "holdout",
-                "line_id": str(p["line_id"]),
-                "assistant_mask_markers": mask_markers,
-            }
-        )
-
-    # Holdout KLD evaluation corpus (~2-4K tokens of held-out ChatML turns, NEVER trained on).
-    holdout_eval_text, holdout_eval_tokens = build_holdout_eval_text(
-        eval_sft_rows,
-        max_tokens=4000,
-        tokenizer=active_tokenizer,
-    )
-
-    pairs_path = atomic_write_jsonl(data_dir / "synth_pairs.jsonl", pairs)
-    rejected_path = atomic_write_jsonl(data_dir / "synth_rejected.jsonl", rejected)
-    train_sft_path = atomic_write_jsonl(data_dir / "train_sft.jsonl", train_sft_rows)
-    eval_sft_path = atomic_write_jsonl(data_dir / "eval_sft.jsonl", eval_sft_rows)
-    holdout_eval_path = atomic_write_text(eval_dir / "holdout_eval.txt", holdout_eval_text)
-
-    _append_log(
-        ctx.log_path,
-        f"[synth] DONE backend={backend} train_char_pairs={len(train_char_pairs)} "
-        f"replay_pairs={len(replay_pairs)} eval_pairs={len(eval_sft_rows)} "
-        f"rejected={len(rejected)} holdout_eval_tokens={holdout_eval_tokens} "
-        f"peak_vram_mib={peak_vram_mib}",
-    )
-
-    artifact_paths = [
-        clean_path,
-        train_lines_path,
-        holdout_lines_path,
-        pairs_path,
-        rejected_path,
-        train_sft_path,
-        eval_sft_path,
-        holdout_eval_path,
-    ]
-    outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in artifact_paths]
+        artifact_paths = [
+            clean_path,
+            train_lines_path,
+            holdout_lines_path,
+            pairs_path,
+            rejected_path,
+            train_sft_path,
+            eval_sft_path,
+            holdout_eval_path,
+        ]
+        outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in artifact_paths]
+    finally:
+        active_tokenizer = None
+        release_cuda_memory(log_path=ctx.log_path)
     return StageResult(
         outputs=outputs,
         telemetry={
