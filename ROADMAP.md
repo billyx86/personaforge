@@ -4,8 +4,8 @@ Honest deferral list, not a promise. Ordered roughly by priority.
 
 ## v1.1 — Sherlock demo on real hardware (DONE 2026-11-25)
 
-- **Full 8B Sherlock run**: completed on `Qwen/Qwen3-8B` (GPU 0), all 7 stages, ~26 min, peak 8.9 GB VRAM. Four GGUFs + real scorecard in `runs/sherlock-qwen3-8b/` (gitignored). Headline numbers: Q4_K_M KLD 0.0506, style cos 0.76, IPIP flip 8%.
-- **Fix still needed**: eval's first attempt OOM'd because the parent process still held training VRAM before spawning `llama-perplexity` (the fresh-process re-run passed). Add explicit VRAM release (`torch.cuda.empty_cache()` + delete model refs) before eval subprocesses.
+- **Full 8B Sherlock run**: completed on `Qwen/Qwen3-8B` (GPU 0), all 7 stages, ~32 min, peak 8.9 GB VRAM. Four GGUFs + real scorecard in `runs/sherlock-qwen3-8b/` (gitignored). Latest full-pipeline numbers: Q4_K_M KLD 0.0480, style cos 0.731, IPIP flip 4%, bleed 30%; base→f16 personality shift: 28% IPIP flips, style cos 0.619.
+- **Eval VRAM starvation — FIXED**: the pipeline now re-execs (`os.execvpe`) a fresh process at the eval boundary, so llama.cpp sees pristine VRAM (verified: 19,851 MiB free vs 12,491 MiB in-process; eval 888 s on full GPU). Belt-and-braces: llama.cpp runs with `--fit on` instead of a forced `-ngl 99`, so a future memory squeeze degrades to partial offload instead of an OOM abort.
 - **GPU/4-bit unsloth path verification**: verified on GPU 0 (train ran `backend=cuda`).
 
 ## v2 — Multimodal arm
