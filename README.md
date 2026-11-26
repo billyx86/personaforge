@@ -4,7 +4,11 @@
 
 > **Status:** All **7 stages (`validate`, `synth`, `train`, `merge`, `export`, `eval`, `card`) are live and implemented** with atomic writes, manifest resume/hash-invalidation, deterministic `f16`-as-oracle evaluation, and auto-generated model cards. Note: the committed smoke config (`configs/smoke_qwen3_0.6b.yaml`) runs `Qwen/Qwen3-0.6B` on 30 synthetic lines for 5 steps to validate the pipeline end-to-end — it is **not** a production character personality model.
 >
-> **Demo result (2026-11-25):** the full Sherlock pipeline completed on `Qwen/Qwen3-8B` + 302 authentic public-domain Holmes lines — all 7 stages, ~26 min on one RTX 3080 (peak 8.9 GB VRAM), four GGUFs (f16 15.3 GB down to Q4_K_M 4.7 GB) and a real quantization scorecard. Headline: at Q4_K_M, KLD 0.0506 vs f16, style cosine 0.76, IPIP flip 8%, bleed 30%. Real numbers, including the unflattering ones — see the generated `MODEL_CARD.md` (local artifact under `runs/`, gitignored).
+> **Demo result (2026-11-25):** the full Sherlock pipeline completed on `Qwen/Qwen3-8B` + 302 authentic public-domain Holmes lines — all 7 stages, ~26 min on one RTX 3080 (peak 8.9 GB VRAM), four GGUFs (f16 15.3 GB down to Q4_K_M 4.7 GB), a real quantization scorecard, and a base-model comparison.
+>
+> - **Quantization drift (f16-as-oracle):** at Q4_K_M, KLD 0.0506, style cosine 0.76, IPIP flip 8%, bleed 30%.
+> - **Fine-tuned vs base model:** style cosine 0.633 (base vs f16), IPIP flip 34% (17/50 items), bleed 16.7% for both. Fine-tuning moved the model meaningfully away from base-assistant voice; the base model is marginally closer to the gold lines in embedding space (0.648 vs 0.612) — an honest reminder that style cosine measures similarity, not character quality.
+> - Full generated card: [docs/demo-model-card.md](docs/demo-model-card.md) (snapshot; `runs/` remains gitignored).
 
 ## Roadmap
 
