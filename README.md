@@ -17,15 +17,19 @@ See [ROADMAP.md](ROADMAP.md) — public-domain corpus included, v2 multimodal/ML
 ## Quickstart
 
 ```bash
-# 1. Activate the prepared environment and install CLI in editable mode
-source ~/venvs/unsloth/bin/activate
-pip install -e . --no-deps
+# 1. Create and activate a Python 3.11+ virtual environment, then install the CLI
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+# For full training/inference stages (requires CUDA + PyTorch/Unsloth stack):
+# pip install -e ".[train]"   # or: pip install -r requirements.lock
 
-# 2. Verify llama.cpp tooling (used in export and eval stages)
-ls ~/llama.cpp/convert_hf_to_gguf.py \
-   ~/llama.cpp/build/bin/llama-quantize \
-   ~/llama.cpp/build/bin/llama-perplexity \
-   ~/llama.cpp/build/bin/llama-server
+# 2. Verify llama.cpp tooling (used in export and eval stages; configure via `llama_cpp_dir` in YAML)
+LLAMA_CPP_DIR="${LLAMA_CPP_DIR:-$HOME/llama.cpp}"
+ls "$LLAMA_CPP_DIR/convert_hf_to_gguf.py" \
+   "$LLAMA_CPP_DIR/build/bin/llama-quantize" \
+   "$LLAMA_CPP_DIR/build/bin/llama-perplexity" \
+   "$LLAMA_CPP_DIR/build/bin/llama-server"
 
 # 3. Validate config (fetches config.json only via HF Hub, no weight download) & inspect dry-run plan
 personaforge validate --config configs/smoke_qwen3_0.6b.yaml
@@ -38,6 +42,8 @@ personaforge run --config configs/smoke_qwen3_0.6b.yaml --gpu 0 --force
 personaforge run --config configs/smoke_qwen3_0.6b.yaml --from eval --resume
 personaforge status runs/smoke-qwen3-0.6b
 ```
+
+> **Environment note:** The CLI and unit test suite (`pytest -q`) only require the lightweight runtime dependencies installed by `pip install -e .` (plus `pytest`). Running the full 7-stage pipeline (`synth`, `train`, `merge`, `export`, `eval`) requires the optional `[train]` ML stack (exact Python 3.13 reference pins are in `requirements.lock`) and a local `llama.cpp` build pointed to by `llama_cpp_dir` in your YAML config (defaults to `~/llama.cpp`). If you already maintain a prepared PyTorch/Unsloth virtual environment, activate it and run `pip install -e . --no-deps`.
 
 ## CPU Mode
 
@@ -81,11 +87,11 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 
 ## Design Notes (v1)
 
-- **In-process reverse-prompt generation in `synth`:** While the original spec sketched querying a local `llama-server` during `synth`, v1 intentionally runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active `~/venvs/unsloth` environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `~/llama.cpp/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF as specified.
-- **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `~/llama.cpp/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
+- **In-process reverse-prompt generation in `synth`:** While the original spec sketched querying a local `llama-server` during `synth`, v1 intentionally runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF as specified.
+- **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `<llama_cpp_dir>/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
 - **Optional base-model comparison in `eval`:** Setting `eval.compare_base: true` (opt-in, off by default; optionally specifying `eval.base_gguf_path`) probes the raw base-model `f16` GGUF alongside the fine-tuned model on the same deterministic prompts and records fine-tuned-vs-base style cosine, IPIP flip rate, base OOD bleed rate, and 3 verbatim qualitative pairs in `scorecard.json` and `MODEL_CARD.md`.
 - **Pristine VRAM for `eval`:** eval runs in a fork at the stage boundary so llama.cpp gets pristine VRAM (7 GB held by earlier stages otherwise).
-- **Version-pin philosophy:** Exact Python dependencies are pinned in `requirements.lock`, and both the `personaforge` git SHA and `~/llama.cpp` git SHA are recorded in every `manifest.json` and `MODEL_CARD.md`.
+- **Version-pin philosophy:** Exact Python dependencies are pinned in `requirements.lock`, and both the `personaforge` git SHA and `llama.cpp` git SHA are recorded in every `manifest.json` and `MODEL_CARD.md`.
 
 ## Explicit Non-Goals (v1)
 
@@ -102,3 +108,7 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 - **Psychometrics ≠ psychological validity:** IPIP-50 Likert self-report scores measure response stability relative to the `f16` oracle under quantization, not genuine personality validity.
 - **`f16`-as-oracle scope:** Quantization KLD, IPIP flip rate, and `f16` style cosine measure degradation relative to the fine-tuned `f16` model, not absolute character quality.
 - **Small-corpus limits & base-model bias:** Small character corpora easily overfit (flagged via `eval_loss > train_loss` in `MODEL_CARD.md`), and synthetic reverse-prompts inherit phrasing and refusal priors from the base model.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

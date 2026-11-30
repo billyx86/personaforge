@@ -35,18 +35,19 @@ All 7 stages resumable, atomic, and honest about real numbers.
   as a v1.1 flag only), multimodal arm.
 - **Design language:** dense Qwen, llama.cpp for GGUF, unsloth for QLoRA.
 
-## Environment facts (verified 2026-11-25)
+## Reference environment (verified 2026-11-25)
 
-- Debian, 2× RTX 3080 20GB (`nvidia-smi -L`), `~/venvs/unsloth` venv (Python 3.13):
+- Reference build host: Debian, 2× RTX 3080 20GB (`nvidia-smi -L`), Python 3.13
+  virtual environment with:
   unsloth 2026.8.12, unsloth_zoo 2026.8.9, transformers 5.5.0, peft 0.20.0,
   trl 0.24.0, datasets 4.3.0, accelerate 1.14.0, bitsandbytes 0.50.0,
   torch 2.11.0+cu130.
-- llama.cpp built with CUDA at `~/llama.cpp` (binary dir `~/llama.cpp/build/bin`,
-  `convert_hf_to_gguf.py` at `~/llama.cpp/convert_hf_to_gguf.py`;
-  `llama-quantize`, `llama-perplexity`, `llama-imatrix`, `llama-server` present).
-- Disk 309GB free; RAM 46GB+63GB swap.
-- **Use `~/venvs/unsloth` for builds**; also provide `requirements.lock` for
-  clean installs. `llama.cpp` stays at `~/llama.cpp` (log its git SHA in the card).
+- `llama.cpp` built with CUDA at a configurable checkout path (`llama_cpp_dir`,
+  defaulting to `~/llama.cpp`, with binary dir `<llama_cpp_dir>/build/bin` and
+  `<llama_cpp_dir>/convert_hf_to_gguf.py`; `llama-quantize`, `llama-perplexity`,
+  `llama-imatrix`, `llama-server` present).
+- Repo provides `requirements.lock` for reproducible installs of the reference
+  stack, and logs the `llama.cpp` git SHA in every manifest and model card.
 
 ## CLI
 
@@ -110,7 +111,7 @@ eval:
    Jaccard ≥ 0.85), sort deterministically → `clean_lines.jsonl`.
 2. Deterministic 85/15 stratified split (bucket by word-count quartile, seed=42) →
    `train_lines.jsonl` + `holdout_lines.jsonl`. Holdout NEVER enters training.
-3. Reverse-prompt via base model on `~/llama.cpp/build/bin/llama-server`:
+3. Reverse-prompt via base model on `<llama_cpp_dir>/build/bin/llama-server`:
    for each line, query `/v1/chat/completions` with `temperature=0.7` and a
    JSON-schema `response_format` requiring `{"prompts": [str, str]}` (k=2
    plausible user turns that naturally elicit the line). **Keep the character
@@ -157,9 +158,9 @@ eval:
 use it. Instead:
 
 ```bash
-python ~/llama.cpp/convert_hf_to_gguf.py runs/<name>/merged \
+python <llama_cpp_dir>/convert_hf_to_gguf.py runs/<name>/merged \
   --outtype f16 --outfile runs/<name>/gguf/<name>-f16.gguf.tmp
-~/llama.cpp/build/bin/llama-quantize runs/<name>/gguf/<name>-f16.gguf \
+<llama_cpp_dir>/build/bin/llama-quantize runs/<name>/gguf/<name>-f16.gguf \
   runs/<name>/gguf/<name>-Q4_K_M.gguf.tmp Q4_K_M   # repeat for Q8_0, Q5_K_M
 ```
 
@@ -197,7 +198,7 @@ Primary metrics are deterministic (no LLM judge in v1).
 
 `MODEL_CARD.md` (auto-generated from `manifest.json` + `scorecard.json`):
 - Run telemetry: base HF ID + commit SHA, corpus SHA-256 + line counts,
-  `personaforge` + `~/llama.cpp` git SHAs, torch/transformers/peft/trl/unsloth
+  `personaforge` + `llama.cpp` git SHAs, torch/transformers/peft/trl/unsloth
   versions, GPU model, peak VRAM MiB, per-stage wall-clock (s), GGUF sizes.
 - Training generalization: final `train_loss` vs `eval_loss` per epoch (flags
   any `eval_loss > train_loss` gap).
@@ -271,8 +272,8 @@ runs/<name>/
 ## Constraints
 
 - Dense Qwen3 only. Text-only in v1. No VLMs, no MoE.
-- Use `~/venvs/unsloth` (do not re-create); repo provides `requirements.lock`.
-- llama.cpp binary path: `~/llama.cpp` (configurable).
+- Use a Python 3.11+ virtual environment (reference Python 3.13 pins in `requirements.lock`).
+- `llama.cpp` checkout path is configurable via `llama_cpp_dir` (defaults to `~/llama.cpp`).
 - No squash commits; conventional commit messages; one logical change per commit.
 - Conventional commit messages; do not push to origin except as specified.
 - Don't commit `.gguf`/`merged/`/`adapter/`/`runs/` (gitignore).
