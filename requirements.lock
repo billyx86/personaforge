@@ -1,4 +1,4 @@
-# Exact version pins exported from ~/venvs/unsloth (Python 3.13)
+# Exact version pins (Python 3.13)
 accelerate==1.14.0
 bitsandbytes==0.50.0
 datasets==4.3.0

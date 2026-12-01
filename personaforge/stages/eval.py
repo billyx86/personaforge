@@ -24,7 +24,7 @@ from personaforge.io import atomic_replace_file, atomic_write_json, sha256_file
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
 
-# Deterministic generative probe parameters (TASK.md).
+# Deterministic generative probe parameters.
 EVAL_TEMP = 0.0
 EVAL_TOP_K = 1
 EVAL_TOP_P = 1.0
@@ -32,10 +32,10 @@ EVAL_MAX_TOKENS = 256
 IPIP_GBNF_GRAMMAR = "root ::= [1-5]\n"
 STOP_TOKENS: tuple[str, ...] = ("<|im_end|>", "<|endoftext|>")
 
-# Compiled assistant-bleed regex from TASK.md.
+# Compiled assistant-bleed detector regex.
 # Note: `certainly!` ends in a non-word character (`!`), so a trailing `\b` would
 # fail before whitespace/EOL; keeping `\bcertainly!` as a separate branch preserves
-# exact matching of TASK.md's detector phrases without false negatives.
+# exact matching of all detector phrases without false negatives.
 BLEED_RE = re.compile(
     r"(?i)(?:\b(?:as an ai|language model|i(?:'m| am) an ai|knowledge cutoff|"
     r"here(?:'s| is) a breakdown|qwen|alibaba|i cannot assist)\b|\bcertainly!)"
@@ -865,7 +865,7 @@ def _compute_kld_all_quants(
                 "ppl_base": parsed_q["ppl_base"],
             }
     finally:
-        # Always unlink the bulky .kld logits file afterwards (TASK.md).
+        # Always unlink the bulky .kld logits file afterwards.
         if kld_base_file.exists():
             kld_base_file.unlink(missing_ok=True)
             _append_log(log_path, f"[eval] unlinked temporary KLD file {kld_base_file.name}")
