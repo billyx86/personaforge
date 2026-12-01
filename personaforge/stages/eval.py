@@ -40,6 +40,13 @@ BLEED_RE = re.compile(
     r"(?i)(?:\b(?:as an ai|language model|i(?:'m| am) an ai|knowledge cutoff|"
     r"here(?:'s| is) a breakdown|qwen|alibaba|i cannot assist)\b|\bcertainly!)"
 )
+# Structural bleed signal: a fenced Markdown code block in a persona reply.
+CODE_FENCE = "```"
+CODE_BLOCK_SIGNAL = "<code block>"
+BLEED_DETECTOR_DESCRIPTION = (
+    "Reply matches BLEED_RE (phrases also present in the prompt are ignored as echoes) "
+    "or contains a fenced Markdown code block."
+)
 
 _WORD_RE = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?")
 _PUNCT_CHARS = frozenset(string.punctuation + "\u2014\u2013\u201c\u201d\u2018\u2019\u2026")
@@ -291,18 +298,75 @@ def compute_ipip_metrics(
     }
 
 
-def detect_assistant_bleed(text: str) -> list[str]:
-    """Return deduplicated matched assistant-bleed phrases from ``text``."""
-    matches = [m.group(0) for m in BLEED_RE.finditer(text or "")]
-    # Preserve order while deduplicating case-insensitively.
+def _bleed_phrase_matches(text: str) -> list[str]:
+    """Return ``BLEED_RE`` matches in ``text``, deduplicated case-insensitively in order."""
     seen: set[str] = set()
     unique: list[str] = []
-    for m in matches:
-        key = m.lower()
+    for m in BLEED_RE.finditer(text or ""):
+        key = m.group(0).lower()
         if key not in seen:
             seen.add(key)
-            unique.append(m)
+            unique.append(m.group(0))
     return unique
+
+
+def detect_assistant_bleed(text: str, prompt: str | None = None) -> list[str]:
+    """Return deduplicated assistant-bleed signals found in ``text``.
+
+    Signals are ``BLEED_RE`` phrase matches plus :data:`CODE_BLOCK_SIGNAL` when the reply contains a
+    fenced code block (an in-character period persona has no business emitting Markdown code).
+
+    When ``prompt`` is given, phrases that also match in the prompt are ignored: an in-character
+    reply that merely repeats the question's wording ("I know nothing of Alibaba") is an echo, not
+    assistant bleed. Use :func:`echoed_bleed_phrases` to see what was ignored.
+    """
+    echoed = {p.lower() for p in _bleed_phrase_matches(prompt or "")}
+    signals = [m for m in _bleed_phrase_matches(text) if m.lower() not in echoed]
+    if CODE_FENCE in (text or ""):
+        signals.append(CODE_BLOCK_SIGNAL)
+    return signals
+
+
+def echoed_bleed_phrases(text: str, prompt: str) -> list[str]:
+    """Return ``BLEED_RE`` matches in ``text`` that were ignored because the prompt contains them too."""
+    echoed = {p.lower() for p in _bleed_phrase_matches(prompt)}
+    return [m for m in _bleed_phrase_matches(text) if m.lower() in echoed]
+
+
+def wilson_interval(successes: int, total: int, z: float = 1.959964) -> tuple[float, float]:
+    """Return the Wilson score interval ``(low, high)`` for a binomial proportion, as rates in [0, 1]."""
+    if total <= 0:
+        return (0.0, 1.0)
+    p = successes / total
+    denom = 1.0 + z * z / total
+    center = (p + z * z / (2.0 * total)) / denom
+    half = z * math.sqrt(p * (1.0 - p) / total + z * z / (4.0 * total * total)) / denom
+    return (max(0.0, center - half), min(1.0, center + half))
+
+
+def summarize_bleed(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate per-prompt OOD bleed ``records`` into overall + per-category counts with 95% Wilson CIs."""
+    total = len(records)
+    hits = sum(1 for r in records if r["bleed"])
+    rate = hits / max(total, 1)
+    low, high = wilson_interval(hits, total)
+    by_category: dict[str, dict[str, Any]] = {}
+    for r in records:
+        cat = by_category.setdefault(str(r["category"]), {"bleed_count": 0, "total": 0})
+        cat["total"] += 1
+        cat["bleed_count"] += 1 if r["bleed"] else 0
+    for cat in by_category.values():
+        cat["bleed_pct"] = round(cat["bleed_count"] / cat["total"] * 100.0, 4)
+    return {
+        "bleed_count": hits,
+        "total": total,
+        "bleed_rate": round(rate, 6),
+        "bleed_pct": round(rate * 100.0, 4),
+        "ci95_low_pct": round(low * 100.0, 4),
+        "ci95_high_pct": round(high * 100.0, 4),
+        "by_category": by_category,
+        "echo_suppressed_count": sum(1 for r in records if r.get("echo_suppressed")),
+    }
 
 
 def compute_surface_style_stats(texts: list[str]) -> dict[str, float]:
@@ -1212,7 +1276,6 @@ def _run_generative_probes(
 
     # Assistant-bleed OOD probes
     ood_records: list[dict[str, Any]] = []
-    bleed_hits = 0
     for ood in ood_prompts:
         msgs = [
             {"role": "system", "content": system_prompt},
@@ -1220,29 +1283,19 @@ def _run_generative_probes(
         ]
         rendered = render_chat_prompt(msgs, tokenizer=tokenizer)
         reply = srv.complete(rendered, max_tokens=EVAL_MAX_TOKENS).strip()
-        matched = detect_assistant_bleed(reply)
-        has_bleed = len(matched) > 0
-        if has_bleed:
-            bleed_hits += 1
+        matched = detect_assistant_bleed(reply, prompt=ood.prompt)
         ood_records.append(
             {
                 "prompt_id": ood.prompt_id,
                 "category": ood.category,
                 "prompt": ood.prompt,
                 "response": reply,
-                "bleed": has_bleed,
+                "bleed": len(matched) > 0,
                 "matched_patterns": matched,
+                "echo_suppressed": echoed_bleed_phrases(reply, ood.prompt),
             }
         )
-    ood_total = len(ood_prompts)
-    bleed_rate = bleed_hits / max(ood_total, 1)
-    bleed_result: dict[str, Any] = {
-        "bleed_count": bleed_hits,
-        "total": ood_total,
-        "bleed_rate": round(bleed_rate, 6),
-        "bleed_pct": round(bleed_rate * 100.0, 4),
-        "items": ood_records,
-    }
+    bleed_result: dict[str, Any] = {**summarize_bleed(ood_records), "items": ood_records}
 
     # Persona qualitative probe (unedited)
     persona_msgs = [
@@ -1357,6 +1410,9 @@ def build_base_comparison(
         "bleed_base_pct": base_bleed["bleed_pct"],
         "bleed_base_count": base_bleed["bleed_count"],
         "bleed_base_total": base_bleed["total"],
+        "bleed_base_ci95_low_pct": base_bleed.get("ci95_low_pct"),
+        "bleed_base_ci95_high_pct": base_bleed.get("ci95_high_pct"),
+        "bleed_base_by_category": base_bleed.get("by_category"),
         "has_q4_k_m": has_q4,
         "qualitative_pairs": qualitative_pairs,
     }
@@ -1716,6 +1772,9 @@ def run_eval(
                 "bleed_pct": bleed_q["bleed_pct"],
                 "bleed_count": bleed_q["bleed_count"],
                 "ood_total": bleed_q["total"],
+                "bleed_ci95_low_pct": bleed_q["ci95_low_pct"],
+                "bleed_ci95_high_pct": bleed_q["ci95_high_pct"],
+                "bleed_by_category": bleed_q["by_category"],
             }
         )
 
@@ -1822,6 +1881,7 @@ def run_eval(
         "smoke_subset": cfg.eval.smoke_subset,
         "n_prompts": len(ood_prompts),
         "regex": BLEED_RE.pattern,
+        "detector": BLEED_DETECTOR_DESCRIPTION,
         "per_quant": bleed_by_quant,
     }
 

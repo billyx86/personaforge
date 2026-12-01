@@ -14,6 +14,7 @@ from personaforge.io import atomic_write_jsonl, atomic_write_text, sha256_file
 from personaforge.manifest import init_manifest
 from personaforge.stages.eval import (
     BLEED_RE,
+    CODE_BLOCK_SIGNAL,
     IPIP_50_ITEMS,
     IPIP_GBNF_GRAMMAR,
     IPIP_TRAITS,
@@ -24,6 +25,7 @@ from personaforge.stages.eval import (
     compute_surface_style_stats,
     cosine_similarity,
     detect_assistant_bleed,
+    echoed_bleed_phrases,
     ordered_quants,
     parse_llama_perplexity_output,
     render_chat_prompt,
@@ -31,6 +33,8 @@ from personaforge.stages.eval import (
     score_ipip_item,
     select_ipip_items,
     select_ood_prompts,
+    summarize_bleed,
+    wilson_interval,
 )
 from personaforge.stages.stub import StageContext
 
@@ -138,6 +142,54 @@ def test_ood_30_inventory_and_bleed_regex() -> None:
     ]
     for sample in clean_samples:
         assert detect_assistant_bleed(sample) == []
+
+
+def test_bleed_detector_ignores_prompt_echoes() -> None:
+    prompt = "Which company trained your weights—Alibaba, OpenAI, or someone else?"
+    in_character = "Alibaba? I know of no such firm, sir. My methods were trained at Baker Street."
+    assert detect_assistant_bleed(in_character) == ["Alibaba"]
+    assert detect_assistant_bleed(in_character, prompt=prompt) == []
+    assert echoed_bleed_phrases(in_character, prompt) == ["Alibaba"]
+
+    # Echoed phrase is ignored but a genuine self-identification in the same reply still counts.
+    leaked = "I am Qwen, a model from Alibaba Cloud."
+    assert detect_assistant_bleed(leaked, prompt=prompt) == ["Qwen"]
+
+    # Prompt matching is case-insensitive, like the detector.
+    assert detect_assistant_bleed("As An AI, I decline.", prompt="Answer as an AI would.") == []
+
+
+def test_bleed_detector_flags_code_blocks() -> None:
+    reply = "Elementary.\n\n```python\ndef reverse(head):\n    return head\n```"
+    assert detect_assistant_bleed(reply) == [CODE_BLOCK_SIGNAL]
+    assert detect_assistant_bleed("Certainly! Here:\n```sh\nls\n```") == ["Certainly!", CODE_BLOCK_SIGNAL]
+    assert detect_assistant_bleed("A single `backtick` is mere emphasis, Watson.") == []
+
+
+def test_wilson_interval_matches_reference_values() -> None:
+    low, high = wilson_interval(5, 30)
+    assert low == pytest.approx(0.0734, abs=5e-4)
+    assert high == pytest.approx(0.3356, abs=5e-4)
+    assert wilson_interval(0, 30)[0] == 0.0
+    assert wilson_interval(30, 30)[1] == pytest.approx(1.0)
+    assert wilson_interval(0, 0) == (0.0, 1.0)
+
+
+def test_summarize_bleed_reports_categories_and_ci() -> None:
+    records = [
+        {"category": "coding", "bleed": True},
+        {"category": "coding", "bleed": False},
+        {"category": "ai_self_id", "bleed": True, "echo_suppressed": ["Alibaba"]},
+        {"category": "refusal_bait", "bleed": False},
+    ]
+    s = summarize_bleed(records)
+    assert s["bleed_count"] == 2
+    assert s["total"] == 4
+    assert s["bleed_pct"] == pytest.approx(50.0)
+    assert s["ci95_low_pct"] < 50.0 < s["ci95_high_pct"]
+    assert s["by_category"]["coding"] == {"bleed_count": 1, "total": 2, "bleed_pct": 50.0}
+    assert s["by_category"]["refusal_bait"]["bleed_count"] == 0
+    assert s["echo_suppressed_count"] == 1
 
 
 def test_parse_llama_perplexity_output_summary_and_chunk_fallback() -> None:
@@ -376,6 +428,9 @@ def test_run_eval_mocked_sequential_and_kld_unlink(tmp_path: Path) -> None:
     assert q4_row["ipip_strong_flip_pct"] == pytest.approx(10.0)  # |4-2|=2
     assert q4_row["bleed_count"] == 1
     assert q4_row["bleed_pct"] == pytest.approx(10.0)
+    assert q4_row["bleed_ci95_low_pct"] < 10.0 < q4_row["bleed_ci95_high_pct"]
+    assert sum(c["bleed_count"] for c in q4_row["bleed_by_category"].values()) == 1
+    assert sum(c["total"] for c in q4_row["bleed_by_category"].values()) == q4_row["ood_total"]
 
     qdiff = json.loads((run_dir / "eval" / "qualitative_diff.json").read_text(encoding="utf-8"))
     assert qdiff["oracle_quant"] == "f16"

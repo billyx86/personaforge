@@ -56,6 +56,12 @@ def _build_fixture_artifacts(run_dir: Path) -> tuple[dict, dict]:
                 "bleed_pct": 10.0,
                 "bleed_count": 1,
                 "ood_total": 10,
+                "bleed_ci95_low_pct": 1.8,
+                "bleed_ci95_high_pct": 40.4,
+                "bleed_by_category": {
+                    "coding": {"bleed_count": 1, "total": 3, "bleed_pct": 33.3},
+                    "ai_self_id": {"bleed_count": 0, "total": 3, "bleed_pct": 0.0},
+                },
             },
             {
                 "quant": "Q4_K_M",
@@ -240,6 +246,13 @@ def test_run_card_renders_complete_honest_model_card(tmp_path: Path) -> None:
     assert "0.04321" in md
     assert "20.0%" in md
     assert "0.881 / 0.695" in md
+
+    # Bleed breakdown: only rows carrying per-category data appear (Q4 row is a pre-CI legacy row).
+    assert "### 3.1. Assistant-Bleed Breakdown" in md
+    assert "| Model | Bleed % (95% CI) | `coding` | `ai_self_id` |" in md
+    assert "| `f16` | 10.0% (1/10; 1.8–40.4) | 1/3 | 0/3 |" in md
+    assert "| `Q4_K_M` | 20.0% (2/10;" not in md
+    assert "Bleed is a coarse, small-sample signal" in md
 
     # 3 unedited f16 vs Q4_K_M qualitative pairs
     assert "Three wax drops by the keyhole, none on the carpet." in md

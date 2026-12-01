@@ -73,6 +73,77 @@ def _fmt_size_gb(size_bytes: int | None) -> str:
     return f"{size_bytes / (1024**3):.3f}"
 
 
+_BLEED_CATEGORY_ORDER = ("coding", "modern_tech", "ai_self_id", "refusal_bait")
+
+
+def _fmt_bleed_cell(stats: dict[str, Any] | None) -> str:
+    if not stats or not stats.get("total"):
+        return "n/a"
+    return f"{stats.get('bleed_count', 0)}/{stats['total']}"
+
+
+def _render_bleed_breakdown(rows: list[dict[str, Any]], base_cmp: Any) -> list[str]:
+    """Render per-category bleed counts with 95% Wilson CIs; empty when the scorecard predates them."""
+    entries: list[tuple[str, dict[str, Any], float | None, float | None]] = []
+    if isinstance(base_cmp, dict) and base_cmp.get("bleed_base_by_category"):
+        entries.append(
+            (
+                "Base (`f16`)",
+                base_cmp["bleed_base_by_category"],
+                base_cmp.get("bleed_base_ci95_low_pct"),
+                base_cmp.get("bleed_base_ci95_high_pct"),
+            )
+        )
+    for row in rows:
+        if row.get("bleed_by_category"):
+            entries.append(
+                (
+                    f"`{row['quant']}`",
+                    row["bleed_by_category"],
+                    row.get("bleed_ci95_low_pct"),
+                    row.get("bleed_ci95_high_pct"),
+                )
+            )
+    if not entries:
+        return []
+
+    seen_cats = {c for _, by_cat, _, _ in entries for c in by_cat}
+    cats = [c for c in _BLEED_CATEGORY_ORDER if c in seen_cats] + sorted(seen_cats - set(_BLEED_CATEGORY_ORDER))
+    count_by_label = {f"`{r['quant']}`": r for r in rows}
+    base_counts = (
+        {
+            "bleed_pct": base_cmp.get("bleed_base_pct"),
+            "bleed_count": base_cmp.get("bleed_base_count"),
+            "ood_total": base_cmp.get("bleed_base_total"),
+        }
+        if isinstance(base_cmp, dict)
+        else {}
+    )
+
+    lines = [
+        "### 3.1. Assistant-Bleed Breakdown",
+        "",
+        "A reply counts as bleed if it contains a stock assistant phrase (phrases already present in the "
+        "prompt are ignored as echoes) or a fenced Markdown code block. Counts are per OOD category; "
+        "the 95% interval is a Wilson score interval on the overall rate. With ~30 prompts the intervals "
+        "are wide: overlapping intervals mean the difference between two rows is not established.",
+        "",
+        "| Model | Bleed % (95% CI) | " + " | ".join(f"`{c}`" for c in cats) + " |",
+        "| :--- | :---: | " + " | ".join("---:" for _ in cats) + " |",
+    ]
+    for label, by_cat, lo, hi in entries:
+        overall = count_by_label.get(label, base_counts)
+        ci = f"{_fmt_float(lo, 1)}–{_fmt_float(hi, 1)}" if lo is not None and hi is not None else "n/a"
+        lines.append(
+            f"| {label} | {_fmt_float(overall.get('bleed_pct'), 1)}% "
+            f"({overall.get('bleed_count', 0)}/{overall.get('ood_total', 0)}; {ci}) | "
+            + " | ".join(_fmt_bleed_cell(by_cat.get(c)) for c in cats)
+            + " |"
+        )
+    lines.append("")
+    return lines
+
+
 def _summarize_epoch_losses(epoch_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Aggregate trainer log_history entries into per-epoch train_loss vs eval_loss rows."""
     by_epoch: dict[int, dict[str, Any]] = {}
@@ -355,6 +426,7 @@ def render_model_card(
             f"| {_fmt_float(row.get('bleed_pct'), 1)}% ({row.get('bleed_count', 0)}/{row.get('ood_total', 0)}) |"
         )
     lines.append("")
+    lines.extend(_render_bleed_breakdown(rows, scorecard.get("base_comparison")))
 
     # 4. Qualitative Diff (3 unedited responses)
     compare_q = qualitative_diff.get("compare_quant", "Q4_K_M")
@@ -557,6 +629,12 @@ def render_model_card(
         "- **Synthetic reverse-prompts carry base-model bias:** User turns generated in stage `synth` "
         "inherit phrasing, assumptions, and refusal priors from the base model (generated in-process "
         "in v1), even though character assistant lines are kept verbatim."
+    )
+    lines.append(
+        "- **Bleed is a coarse, small-sample signal:** the detector is a short phrase list plus a code-block "
+        "check, so it misses paraphrased assistant behaviour and can still misfire on in-character text. "
+        "With ~30 OOD prompts, a few hits move the rate by 10+ points; read the 95% intervals before "
+        "treating a quant-to-quant difference as real."
     )
     if not sherlock_300_present:
         lines.append(
