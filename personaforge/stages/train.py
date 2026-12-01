@@ -126,7 +126,7 @@ def run_train(ctx: StageContext) -> StageResult:
             # Single GPU only (NO DDP); set before importing unsloth/torch.
             os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
 
-            # Import unsloth FIRST before transformers/trl/peft per TASK.md.
+            # Import unsloth FIRST before transformers/trl/peft so its patches apply cleanly.
             import unsloth  # noqa: F401
             from unsloth import FastLanguageModel
             from unsloth.chat_templates import train_on_responses_only as _unsloth_toro

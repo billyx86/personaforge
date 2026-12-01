@@ -4,15 +4,15 @@
 
 > **Status:** All **7 stages (`validate`, `synth`, `train`, `merge`, `export`, `eval`, `card`) are live and implemented** with atomic writes, manifest resume/hash-invalidation, deterministic `f16`-as-oracle evaluation, and auto-generated model cards. Note: the committed smoke config (`configs/smoke_qwen3_0.6b.yaml`) runs `Qwen/Qwen3-0.6B` on 30 synthetic lines for 5 steps to validate the pipeline end-to-end — it is **not** a production character personality model.
 >
-> **Demo result (2026-11-25):** the full Sherlock pipeline completed on `Qwen/Qwen3-8B` + 302 authentic public-domain Holmes lines — all 7 stages, ~26 min on one RTX 3080 (peak 8.9 GB VRAM), four GGUFs (f16 15.3 GB down to Q4_K_M 4.7 GB), a real quantization scorecard, and a base-model comparison.
+> **Demo result (2026-11-25):** the full Sherlock pipeline completed on `Qwen/Qwen3-8B` + 302 authentic public-domain Holmes lines — all 7 stages, ~32 min on one RTX 3080 (peak 8.9 GB VRAM), four GGUFs (f16 15.3 GB down to Q4_K_M 4.7 GB), a real quantization scorecard, and a base-model comparison.
 >
-> - **Quantization drift (f16-as-oracle):** at Q4_K_M, KLD 0.0506, style cosine 0.76, IPIP flip 8%, bleed 30%.
-> - **Fine-tuned vs base model:** style cosine 0.633 (base vs f16), IPIP flip 34% (17/50 items), bleed 16.7% for both. Fine-tuning moved the model meaningfully away from base-assistant voice; the base model is marginally closer to the gold lines in embedding space (0.648 vs 0.612) — an honest reminder that style cosine measures similarity, not character quality.
+> - **Quantization drift (f16-as-oracle):** at Q4_K_M, KLD 0.0480, style cosine 0.731, IPIP flip 4%, bleed 30%.
+> - **Fine-tuned vs base model:** style cosine 0.619 (base vs f16), IPIP flip 28% (14/50 items), bleed 16.7% for both. Fine-tuning moved the model meaningfully away from base-assistant voice; the base model is marginally closer to the gold lines in embedding space (0.653 vs 0.589) — an honest reminder that style cosine measures similarity, not character quality.
 > - Full generated card: [docs/demo-model-card.md](docs/demo-model-card.md) (snapshot; `runs/` remains gitignored).
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) — public-domain corpus included, v2 multimodal/MLX, v1.1 Sherlock 8B run deferred on GPU availability.
+See [ROADMAP.md](ROADMAP.md) — v1.1 Sherlock 8B demo completed (2026-11-25, public-domain corpus included), plus v2 plans for multimodal support and an Apple Silicon / MLX backend.
 
 ## Quickstart
 
@@ -58,7 +58,7 @@ personaforge status runs/smoke-qwen3-0.6b
   personaforge run --config configs/smoke_qwen3_0.6b.yaml --force --backend cpu
   ```
 - **Honest caveats:** CPU mode is intended for pipeline verification and small (`0.6B`) smoke runs on RAM-only or GPU-busy hosts (expect ~20–90 minutes end-to-end depending on CPU cores). Training `Qwen/Qwen3-8B` on CPU in float32 is impractical in both wall-clock time and RAM footprint; use a CUDA GPU (`--backend cuda` or `--backend auto` with free VRAM) for 8B runs.
-- **Production demo (deferred while GPUs are in use):** `examples/sherlock_300.txt` (~302 real spoken lines from public-domain Doyle sources, strictly Holmes) + `configs/sherlock_qwen3_8b.yaml` is the real demo. Run it with a free GPU: `personaforge run --config configs/sherlock_qwen3_8b.yaml --gpu 0`.
+- **Full 8B demo (GPU):** `examples/sherlock_300.txt` (~302 real spoken lines from public-domain Doyle sources, strictly Holmes) + `configs/sherlock_qwen3_8b.yaml` is the full demo (completed 2026-11-25; see [docs/demo-model-card.md](docs/demo-model-card.md)). Run it on a CUDA GPU: `personaforge run --config configs/sherlock_qwen3_8b.yaml --gpu 0`.
 
 ## Smoke-Run Outputs
 
@@ -87,7 +87,7 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 
 ## Design Notes (v1)
 
-- **In-process reverse-prompt generation in `synth`:** While the original spec sketched querying a local `llama-server` during `synth`, v1 intentionally runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF as specified.
+- **In-process reverse-prompt generation in `synth`:** Rather than querying a separate `llama-server` during `synth`, v1 runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF.
 - **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `<llama_cpp_dir>/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
 - **Optional base-model comparison in `eval`:** Setting `eval.compare_base: true` (opt-in, off by default; optionally specifying `eval.base_gguf_path`) probes the raw base-model `f16` GGUF alongside the fine-tuned model on the same deterministic prompts and records fine-tuned-vs-base style cosine, IPIP flip rate, base OOD bleed rate, and 3 verbatim qualitative pairs in `scorecard.json` and `MODEL_CARD.md`.
 - **Pristine VRAM for `eval`:** eval runs in a fork at the stage boundary so llama.cpp gets pristine VRAM (7 GB held by earlier stages otherwise).

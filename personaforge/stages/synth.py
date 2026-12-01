@@ -2,8 +2,8 @@
 
 Design note (in-process generation vs llama-server):
 Reverse-prompt generation runs IN-PROCESS on the base model rather than spawning
-a separate ``llama-server`` process. A single process reuses the active
-``~/venvs/unsloth`` virtual environment and GPU allocation, avoids managing a
+a separate ``llama-server`` process. A single process reuses the project
+training environment and GPU allocation, avoids managing a
 background HTTP server lifecycle per stage, and guarantees that no persistent
 daemon process remains after ``synth`` completes or fails. On CUDA hosts, the
 base model is loaded via ``unsloth.FastLanguageModel`` (imported before
@@ -28,7 +28,7 @@ from personaforge.io import atomic_write_jsonl, atomic_write_text
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
 
-# Exact meta-prompt rejection regex from TASK.md.
+# Meta-prompt rejection regex for reverse-prompt candidates.
 META_PROMPT_RE = re.compile(
     r"(?i)\b(character|roleplay|act as|pretend|persona|quote|write a line|as an ai|sherlock)\b"
 )

@@ -14,7 +14,7 @@ Honest deferral list, not a promise. Ordered roughly by priority.
 
 ## v2 — Apple Silicon / MLX backend
 
-**Future plan: MLX support.** Currently the pipeline is unsloth + transformers (CUDA) + `llama.cpp` (CUDA), NVIDIA-only. Migrating to MLX (Apple Silicon) is a distinct backend, not a flag: `mlx-lm` for training, separate merge/export, separate eval path. Kept as a separate module and branch; not part of the v1 Qwen3 demo. Billy owns `mlx_parallm` + `mlx-batched-kv-cache`, so this is a natural v2 showcase alongside personaforge.
+**Future plan: MLX support.** Currently the pipeline targets CUDA (`unsloth` + `transformers` + `llama.cpp`) with a CPU fallback. Supporting Apple Silicon natively via MLX is a distinct backend rather than a runtime flag: `mlx-lm` for training, a separate merge/quantize path, and an MLX-native eval runner to take advantage of unified memory without `llama.cpp` conversion overhead. Kept as a separate module for v2, outside the v1 Qwen3 CUDA demo.
 
 ## v2 — v1 deferrals
 
@@ -25,9 +25,9 @@ Honest deferral list, not a promise. Ordered roughly by priority.
 ## Held for later / not promising
 
 - A hosted server or web UI — explicitly a non-goal of v1.
-- Ablation matrix or multi-seed runs — the pipeline is deterministic and honest; adding variance belongs after the 8B demo works.
+- Ablation matrix or multi-seed runs — the v1 pipeline prioritizes a single deterministic, reproducible run; multi-seed variance sweeps are left for later.
 - Hardened "real personality" claims — 5-step/LoRA demos don't build deep character depth; only a real corpus + real model size + real training does.
 
 ## Honest state of the default config
 
-The committed `configs/smoke_qwen3_0.6b.yaml` (0.6B, 30-line synthetic fixture, 5 steps, CPU) is a pipeline smoke, not a character demo. The real demo is `configs/sherlock_qwen3_8b.yaml` + `examples/sherlock_300.txt` (~302 authentic public-domain Holmes lines) — blocked on GPU availability, not on code.
+The committed `configs/smoke_qwen3_0.6b.yaml` (0.6B, 30-line synthetic fixture, 5 steps) is a pipeline smoke test, not a character demo. The full character demo is `configs/sherlock_qwen3_8b.yaml` + `examples/sherlock_300.txt` (~302 authentic public-domain Holmes lines), completed 2026-11-25 on a single RTX 3080 (see [docs/demo-model-card.md](docs/demo-model-card.md)).
