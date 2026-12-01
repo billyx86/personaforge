@@ -132,13 +132,24 @@ def is_mlx_adapter(adapter_dir: Path | str) -> bool:
 class ResponseMaskedDataset:
     """Pre-tokenized ``(tokens, response_offset)`` dataset for ``mlx_lm`` ``iterate_batches``."""
 
-    def __init__(self, texts: Sequence[str], encode: Callable[[str], Sequence[int]]) -> None:
+    def __init__(
+        self,
+        texts: Sequence[str],
+        encode: Callable[[str], Sequence[int]],
+        max_seq_length: int | None = None,
+    ) -> None:
+        if max_seq_length is not None and max_seq_length < 0:
+            raise ValueError("max_seq_length must be >= 0")
         self._items: list[tuple[list[int], int]] = []
         for text in texts:
             tokens = list(encode(text))
-            if not tokens:
+            if max_seq_length is not None:
+                tokens = tokens[:max_seq_length]
+            if len(tokens) < 2:
                 continue
-            offset = min(response_offset(text, encode), len(tokens) - 1)
+            offset = response_offset(text, encode)
+            if offset >= len(tokens) - 1:
+                continue
             self._items.append((tokens, offset))
 
     def __getitem__(self, idx: int) -> tuple[list[int], int]:
@@ -274,10 +285,10 @@ def train_lora_mlx(
         _append_log(log_path, f"[mlx] quantized frozen base to {QLORA_BITS}-bit (group={QLORA_GROUP_SIZE}) → QLoRA")
 
     encode = _encode_fn(wrapper)
-    train_ds = ResponseMaskedDataset(load_sft_texts(train_sft_path), encode)
+    train_ds = ResponseMaskedDataset(load_sft_texts(train_sft_path), encode, max_seq_length=max_seq_length)
     eval_ds: ResponseMaskedDataset | None = None
     if eval_sft_path is not None and eval_sft_path.is_file() and eval_sft_path.stat().st_size > 0:
-        loaded = ResponseMaskedDataset(load_sft_texts(eval_sft_path), encode)
+        loaded = ResponseMaskedDataset(load_sft_texts(eval_sft_path), encode, max_seq_length=max_seq_length)
         if len(loaded) > 0:
             eval_ds = loaded
     if len(train_ds) == 0:
@@ -344,12 +355,12 @@ def train_lora_mlx(
 
     final_eval_loss: float | None = None
     if eval_ds is not None:
-        eval_batch = min(eff_batch, len(eval_ds))
+        # batch_size=1 so mlx_lm iterate_batches never drops a trailing incomplete batch of longest holdout rows.
         final_eval_loss = float(
             evaluate(
                 model=model,
                 dataset=eval_ds,
-                batch_size=eval_batch,
+                batch_size=1,
                 num_batches=-1,
                 max_seq_length=max_seq_length,
             )
