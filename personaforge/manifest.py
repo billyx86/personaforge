@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ STAGE_ORDER: tuple[str, ...] = (
 )
 
 
-class StageStatus(str, Enum):
+class StageStatus(StrEnum):
     """Allowed stage states in manifest.json."""
 
     PENDING = "pending"
@@ -43,7 +43,7 @@ class OutputArtifact(BaseModel):
     bytes: int = Field(ge=0)
 
     @classmethod
-    def from_path(cls, path: Path | str, *, base_dir: Path | None = None) -> "OutputArtifact":
+    def from_path(cls, path: Path | str, *, base_dir: Path | None = None) -> OutputArtifact:
         """Build an ``OutputArtifact`` by hashing an existing file on disk."""
         file_path = Path(path)
         if not file_path.is_file():
@@ -72,7 +72,7 @@ class StageRecord(BaseModel):
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _parse_iso(ts: str | None) -> datetime | None:

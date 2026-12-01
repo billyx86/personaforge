@@ -293,7 +293,7 @@ def test_run_eval_mocked_sequential_and_kld_unlink(tmp_path: Path) -> None:
         def __init__(self, quant: str) -> None:
             self.quant = quant
 
-        def __enter__(self) -> "_MockServer":
+        def __enter__(self) -> _MockServer:
             assert not active_servers, f"Concurrent server detected: {active_servers}"
             active_servers.append(self.quant)
             lifecycle_events.append(f"enter:{self.quant}")
@@ -581,7 +581,7 @@ def test_run_eval_compare_base_auto_convert_and_scorecard_block(tmp_path: Path) 
         def __init__(self, tag: str) -> None:
             self.tag = tag
 
-        def __enter__(self) -> "_MockServer":
+        def __enter__(self) -> _MockServer:
             assert not active_servers, f"Concurrent server detected: {active_servers}"
             active_servers.append(self.tag)
             lifecycle_events.append(f"enter:{self.tag}")
@@ -750,7 +750,7 @@ def test_run_eval_compare_base_explicit_gguf_and_no_q4_graceful_skip(tmp_path: P
         def __init__(self, tag: str) -> None:
             self.tag = tag
 
-        def __enter__(self) -> "_MockServer":
+        def __enter__(self) -> _MockServer:
             return self
 
         def complete(self, prompt: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
@@ -819,7 +819,7 @@ def test_run_eval_compare_base_fails_clearly_when_snapshot_unavailable(tmp_path:
     atomic_write_text(run_dir / "eval" / "holdout_eval.txt", "holdout " * 100)
 
     class _MockServer:
-        def __enter__(self) -> "_MockServer":
+        def __enter__(self) -> _MockServer:
             return self
 
         def complete(self, prompt: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:
@@ -956,7 +956,7 @@ def test_run_eval_logs_memory_summary_for_cuda_and_cpu(
             monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=fake_cuda))
 
         class _MockSrv:
-            def __enter__(self) -> "_MockSrv":
+            def __enter__(self) -> _MockSrv:
                 return self
 
             def complete(self, _p: str, *, max_tokens: int = 256, grammar: str | None = None) -> str:

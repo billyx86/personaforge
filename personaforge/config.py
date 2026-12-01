@@ -375,6 +375,7 @@ def _fetch_remote_config_json(model_id: str) -> tuple[Path, str | None]:
 
     # Lightweight fallback when huggingface_hub is not installed in a CLI-only env.
     import tempfile
+
     import requests
 
     url = f"https://huggingface.co/{model_id}/resolve/main/config.json"

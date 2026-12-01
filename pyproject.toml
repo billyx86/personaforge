@@ -34,6 +34,8 @@ train = [
 ]
 dev = [
     "pytest==9.2.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
 ]
 
 [project.scripts]
@@ -47,3 +49,19 @@ testpaths = ["tests"]
 markers = [
     "gpu: tests requiring an NVIDIA GPU and the [train] stack",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E501",  # pre-existing long prompt/fixture lines (>120 chars) in eval.py and test_eval.py
+]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+files = ["personaforge"]
+warn_unused_configs = true

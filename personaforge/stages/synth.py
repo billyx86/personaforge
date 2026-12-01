@@ -548,7 +548,7 @@ class _InProcessReversePromptGenerator:
         self.peak_vram_mib: float | None = None
         self._torch: Any = None
 
-    def __enter__(self) -> "_InProcessReversePromptGenerator":
+    def __enter__(self) -> _InProcessReversePromptGenerator:
         backend_info = resolve_backend(
             explicit=self.requested_backend,
             gpu_id=self.gpu_id,

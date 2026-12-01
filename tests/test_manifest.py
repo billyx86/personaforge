@@ -20,7 +20,8 @@ from personaforge.manifest import (
     save_manifest,
 )
 from personaforge.stager import Stager
-from personaforge.stages import StageContext, StageResult, get as get_stage, is_stub
+from personaforge.stages import StageContext, StageResult, is_stub
+from personaforge.stages import get as get_stage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

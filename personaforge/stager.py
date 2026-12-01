@@ -7,7 +7,7 @@ import sys
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from personaforge.config import RunConfig, config_slice_for_stage
@@ -26,8 +26,8 @@ from personaforge.stages import (
     StageContext,
     StageFn,
     StageNotImplementedError,
-    get as get_stage,
 )
+from personaforge.stages import get as get_stage
 
 STAGE_CHILD_ENV = "PERSONAFORGE_STAGE_CHILD"
 GPU_STAGES: frozenset[str] = frozenset({"synth", "train", "merge", "export"})
@@ -255,7 +255,7 @@ class Stager:
 
     def _log_stage_event(self, log_file: Path, message: str) -> None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = datetime.now(UTC).isoformat()
         with open(log_file, "a", encoding="utf-8") as fh:
             fh.write(f"[{ts}] {message}\n")
             fh.flush()
