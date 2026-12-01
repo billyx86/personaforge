@@ -93,15 +93,6 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 - **Pristine VRAM for `eval`:** eval runs in a fork at the stage boundary so llama.cpp gets pristine VRAM (7 GB held by earlier stages otherwise).
 - **Version-pin philosophy:** Exact Python dependencies are pinned in `requirements.lock`, and both the `personaforge` git SHA and `llama.cpp` git SHA are recorded in every `manifest.json` and `MODEL_CARD.md`.
 
-## Explicit Non-Goals (v1)
-
-- No web UI
-- No multi-GPU / DDP training (single GPU via `CUDA_VISIBLE_DEVICES`)
-- No Ollama `Modelfile` export
-- No SillyTavern character card generator
-- No mandatory `llama-imatrix` calibration
-- No multimodal / VLM / MoE arm in v1 (`modality: "text"`, dense `Qwen3ForCausalLM` only)
-
 ## Honesty & Caveats
 
 - **Pipeline verified ≠ production 0.6B personality:** All 7 stages are real implementations with real measurements, not stubs. However, `Qwen/Qwen3-0.6B` trained for 5 steps on 30 synthetic lines is strictly a pipeline smoke test, not a production character model.
