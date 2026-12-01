@@ -14,7 +14,9 @@ Honest deferral list, not a promise. Ordered roughly by priority.
 
 ## v2 — Apple Silicon / MLX backend
 
-**Future plan: MLX support.** Currently the pipeline targets CUDA (`unsloth` + `transformers` + `llama.cpp`) with a CPU fallback. Supporting Apple Silicon natively via MLX is a distinct backend rather than a runtime flag: `mlx-lm` for training, a separate merge/quantize path, and an MLX-native eval runner to take advantage of unified memory without `llama.cpp` conversion overhead. Kept as a separate module for v2, outside the v1 Qwen3 CUDA demo.
+**Done: MLX backend for `synth` / `train` / `merge`** (`--backend mlx`, `pip install -e ".[mlx]"`, code in `personaforge/stages/mlx_backend.py`). `mlx-lm` handles reverse-prompt generation, LoRA/QLoRA training and a full-precision fuse. GGUF export and eval still go through llama.cpp (Metal), so the scorecard means the same thing on every backend.
+
+**Still future:** an MLX-native quantize/eval runner (MLX quants scored against an MLX bf16 oracle) to avoid the `llama.cpp` conversion step on Apple silicon.
 
 ## v2 — v1 deferrals
 

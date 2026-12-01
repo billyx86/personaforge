@@ -1,17 +1,19 @@
-"""Backend resolution helper with auto CUDA VRAM threshold check and CPU fallback.
+"""Backend resolution helper: CUDA (VRAM threshold check), Apple-silicon MLX, or CPU fallback.
 
-Import-clean: never imports ``torch`` or any ML stack library at module import time.
+Import-clean: never imports ``torch``, ``mlx`` or any ML stack library at module import time.
 """
 
 from __future__ import annotations
 
 import gc
+import importlib.util
 import os
+import platform
 import sys
 from pathlib import Path
 from typing import Any
 
-VALID_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "cpu"})
+VALID_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "mlx", "cpu"})
 DEFAULT_MIN_FREE_MIB: int = 4096
 
 
@@ -31,6 +33,19 @@ def _probe_cuda_available() -> bool:
 
         return bool(torch.cuda.is_available())
     except Exception:
+        return False
+
+
+def _probe_mlx_available() -> bool:
+    """True on Apple-silicon macOS when the ``mlx`` + ``mlx_lm`` packages are importable.
+
+    Uses ``importlib.util.find_spec`` so nothing is actually imported (keeps the CLI import-clean).
+    """
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        return importlib.util.find_spec("mlx") is not None and importlib.util.find_spec("mlx_lm") is not None
+    except (ImportError, ValueError):
         return False
 
 
@@ -61,17 +76,21 @@ def resolve_backend(
     min_free_mib: int = DEFAULT_MIN_FREE_MIB,
     free_mib: int | None = None,
     cuda_available: bool | None = None,
+    mlx_available: bool | None = None,
     log_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Resolve execution backend (``'cuda'`` or ``'cpu'``) with free-VRAM threshold check.
+    """Resolve execution backend (``'cuda'``, ``'mlx'`` or ``'cpu'``).
 
     Logic:
-    - ``explicit == 'cpu'``: always returns ``'cpu'`` (never probes CUDA, never raises).
+    - ``explicit == 'cpu'``: always returns ``'cpu'`` (never probes CUDA/MLX, never raises).
     - ``explicit == 'cuda'``: requires CUDA availability; raises ``RuntimeError`` if unavailable.
+    - ``explicit == 'mlx'``: requires Apple silicon + ``mlx``/``mlx_lm``; raises ``RuntimeError``
+      if unavailable (never probes CUDA).
     - ``explicit == 'auto'``: chooses ``'cuda'`` iff ``cuda_available`` is True AND
-      ``free_mib >= min_free_mib``; otherwise falls back cleanly to ``'cpu'`` without raising.
+      ``free_mib >= min_free_mib``; otherwise ``'mlx'`` if available; otherwise falls back
+      cleanly to ``'cpu'`` without raising.
 
-    Returns ``{'backend': 'cuda'|'cpu', 'free_mib': int|None, 'reason': str}``.
+    Returns ``{'backend': 'cuda'|'mlx'|'cpu', 'free_mib': int|None, 'reason': str}``.
     """
     mode = explicit.strip().lower() if isinstance(explicit, str) else ""
     if mode not in VALID_BACKENDS:
@@ -87,6 +106,22 @@ def resolve_backend(
             "reason": "explicit backend 'cpu' selected",
         }
         _append_log(log_path, f"[device] backend=cpu ({result['reason']})")
+        return result
+
+    if mode == "mlx":
+        if not (bool(mlx_available) if mlx_available is not None else _probe_mlx_available()):
+            msg = (
+                "Explicit backend 'mlx' requested, but MLX is not available "
+                "(needs Apple-silicon macOS and `pip install -e \".[mlx]\"`)."
+            )
+            _append_log(log_path, f"[device] ERROR {msg}")
+            raise RuntimeError(msg)
+        result = {
+            "backend": "mlx",
+            "free_mib": None,
+            "reason": "explicit backend 'mlx' selected (Apple-silicon unified memory)",
+        }
+        _append_log(log_path, f"[device] backend=mlx ({result['reason']})")
         return result
 
     is_cuda = bool(cuda_available) if cuda_available is not None else _probe_cuda_available()
@@ -110,14 +145,25 @@ def resolve_backend(
         return result
 
     # mode == "auto"
+    def _auto_fallback(cuda_reason: str, free: int | None) -> dict[str, Any]:
+        is_mlx = bool(mlx_available) if mlx_available is not None else _probe_mlx_available()
+        if is_mlx:
+            fallback: dict[str, Any] = {
+                "backend": "mlx",
+                "free_mib": free,
+                "reason": f"{cuda_reason}; using MLX (Apple silicon)",
+            }
+        else:
+            fallback = {
+                "backend": "cpu",
+                "free_mib": free,
+                "reason": f"{cuda_reason}; falling back to CPU",
+            }
+        _append_log(log_path, f"[device] backend={fallback['backend']} ({fallback['reason']})")
+        return fallback
+
     if not is_cuda:
-        result = {
-            "backend": "cpu",
-            "free_mib": None,
-            "reason": "auto: CUDA unavailable; falling back to CPU",
-        }
-        _append_log(log_path, f"[device] backend=cpu ({result['reason']})")
-        return result
+        return _auto_fallback("auto: CUDA unavailable", None)
 
     detected_free = int(free_mib) if free_mib is not None else _probe_free_mib(gpu_id)
     if detected_free is not None and detected_free >= min_free_mib:
@@ -135,20 +181,14 @@ def resolve_backend(
     if detected_free is None:
         reason = (
             f"auto: CUDA gpu_id={gpu_id} free VRAM could not be queried "
-            f"(need >= {min_free_mib} MiB); falling back to CPU"
+            f"(need >= {min_free_mib} MiB)"
         )
     else:
         reason = (
             f"auto: CUDA gpu_id={gpu_id} has only {detected_free} MiB free "
-            f"(< {min_free_mib} MiB threshold); falling back to CPU"
+            f"(< {min_free_mib} MiB threshold)"
         )
-    result = {
-        "backend": "cpu",
-        "free_mib": detected_free,
-        "reason": reason,
-    }
-    _append_log(log_path, f"[device] backend=cpu ({result['reason']})")
-    return result
+    return _auto_fallback(reason, detected_free)
 
 
 def _safe_append_log(log_path: Path | str | None, message: str) -> None:
@@ -239,3 +279,46 @@ def release_cuda_memory(log_path: Path | str | None = None) -> int:
 
     _safe_append_log(log_path, "[vram] released 0 MiB (CUDA memory not measurable)")
     return 0
+
+
+def peak_rss_mib() -> float:
+    """Process peak resident set size in MiB (``ru_maxrss`` is KiB on Linux, bytes on macOS)."""
+    import resource
+
+    raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    divisor = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+    return round(raw / divisor, 2)
+
+
+def release_mlx_memory(log_path: Path | str | None = None) -> int:
+    """Best-effort release of the MLX Metal buffer cache.
+
+    Import-clean: only acts if ``mlx.core`` is already in ``sys.modules``; never raises.
+    Returns the measured released cache memory in MiB (``0`` if unavailable).
+    """
+    gc.collect()
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        _safe_append_log(log_path, "[mlx] released 0 MiB (mlx not imported)")
+        return 0
+    try:
+        before = int(mx.get_cache_memory())
+        mx.clear_cache()
+        after = int(mx.get_cache_memory())
+    except Exception:
+        _safe_append_log(log_path, "[mlx] released 0 MiB (MLX cache not measurable)")
+        return 0
+    released_mib = max(0, (before - after) // (1024 * 1024))
+    _safe_append_log(log_path, f"[mlx] released {released_mib} MiB of Metal buffer cache")
+    return released_mib
+
+
+def mlx_peak_memory_mib() -> float | None:
+    """Return MLX peak (unified) memory in MiB if ``mlx.core`` is loaded, else ``None``."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return None
+    try:
+        return round(int(mx.get_peak_memory()) / (1024 * 1024), 2)
+    except Exception:
+        return None

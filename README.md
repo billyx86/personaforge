@@ -23,6 +23,8 @@ source .venv/bin/activate
 pip install -e .
 # For full training/inference stages (requires CUDA + PyTorch/Unsloth stack):
 # pip install -e ".[train]"   # or: pip install -r requirements.lock
+# On Apple silicon (macOS arm64) instead:
+# pip install -e ".[mlx]"
 
 # 2. Verify llama.cpp tooling (used in export and eval stages; configure via `llama_cpp_dir` in YAML)
 LLAMA_CPP_DIR="${LLAMA_CPP_DIR:-$HOME/llama.cpp}"
@@ -47,9 +49,9 @@ personaforge status runs/smoke-qwen3-0.6b
 
 ## CPU Mode
 
-`personaforge` supports headless CPU-only execution via `--backend {auto,cuda,cpu}` (and `backend:` in YAML, defaulting to `auto`):
+`personaforge` supports headless CPU-only execution via `--backend {auto,cuda,mlx,cpu}` (and `backend:` in YAML, defaulting to `auto`):
 
-- **Auto detection (`--backend auto`, default):** Probes CUDA availability and free VRAM via `torch.cuda.mem_get_info(gpu_id)`. If CUDA is available with **≥ 4096 MiB (4 GiB)** free VRAM, stages run on GPU (`unsloth` QLoRA/LoRA + `llama.cpp` GPU offload). Otherwise, the pipeline falls back cleanly to CPU in system RAM without touching the GPU.
+- **Auto detection (`--backend auto`, default):** Probes CUDA availability and free VRAM via `torch.cuda.mem_get_info(gpu_id)`. If CUDA is available with **≥ 4096 MiB (4 GiB)** free VRAM, stages run on GPU (`unsloth` QLoRA/LoRA + `llama.cpp` GPU offload). Otherwise it uses MLX if running on Apple silicon with the `[mlx]` extra installed, and falls back cleanly to CPU in system RAM otherwise.
 - **Explicit CPU (`--backend cpu`):** Skips CUDA probing completely and runs `synth` (`transformers` float32, `device_map=None`), `train` (`transformers` float32 + `peft` LoRA via `SFTTrainer`, no `bitsandbytes`), `merge` (`peft.merge_and_unload` on CPU), `export` (`llama.cpp` subprocess), and `eval` (`llama-server` / `llama-perplexity` with `-ngl 0`, plus CPU `BAAI/bge-small-en-v1.5` embeddings).
 - **0.6B smoke on RAM:** Run the full 7-stage `Qwen/Qwen3-0.6B` smoke pipeline on CPU with:
   ```bash
@@ -59,6 +61,16 @@ personaforge status runs/smoke-qwen3-0.6b
   ```
 - **Honest caveats:** CPU mode is intended for pipeline verification and small (`0.6B`) smoke runs on RAM-only or GPU-busy hosts (expect ~20–90 minutes end-to-end depending on CPU cores). Training `Qwen/Qwen3-8B` on CPU in float32 is impractical in both wall-clock time and RAM footprint; use a CUDA GPU (`--backend cuda` or `--backend auto` with free VRAM) for 8B runs.
 - **Full 8B demo (GPU):** `examples/sherlock_300.txt` (~302 real spoken lines from public-domain Doyle sources, strictly Holmes) + `configs/sherlock_qwen3_8b.yaml` is the full demo (completed 2026-11-25; see [docs/demo-model-card.md](docs/demo-model-card.md)). Run it on a CUDA GPU: `personaforge run --config configs/sherlock_qwen3_8b.yaml --gpu 0`.
+
+## Apple Silicon (MLX)
+
+On an Apple-silicon Mac, `pip install -e ".[mlx]"` and run with `--backend mlx` (or `auto`):
+
+- **`synth`:** reverse prompts are generated in-process with `mlx_lm` on the full-precision base model (Metal).
+- **`train`:** `mlx_lm` LoRA on the same seven projection modules as the CUDA path, with PEFT-equivalent scaling (`scale = lora_alpha / lora_r`). `load_in_4bit: true` quantizes the frozen base to 4-bit (group size 64) in memory, i.e. QLoRA. Loss is masked to assistant responses (same as unsloth's `train_on_responses_only`); AdamW with 5% linear warmup then cosine decay. `max_steps`/`grad_accum` count optimizer steps, as in HF. The adapter is saved in MLX format (`adapters.safetensors` + `adapter_config.json`).
+- **`merge`:** the adapter is fused into a **full-precision** reload of the base (not the 4-bit training copy) and saved as HF-layout safetensors. An MLX adapter can only be merged with `--backend mlx`; a PEFT adapter from a CUDA/CPU run is merged on CPU.
+- **`export` / `eval`:** unchanged. Both use llama.cpp, which runs on Metal (`--fit on`). Build llama.cpp at `llama_cpp_dir` as usual. Eval's `bge-small` embeddings still use PyTorch on CPU, so the `[mlx]` extra includes `torch`.
+- **Honest caveats:** MLX QLoRA quantization (affine 4-bit) is not bitsandbytes NF4, and the optimizer/kernels differ from unsloth's, so an MLX run is a different training run from a CUDA run on the same config. Loss curves and scorecards are comparable in kind, not bit-for-bit. Metal peak memory is reported in the `peak_vram_mib` fields (unified memory). The `[mlx]` extra needs `transformers>=5.7` (required by `mlx-lm` 0.32), unlike the `[train]` pin of 5.5.0.
 
 ## Smoke-Run Outputs
 
@@ -87,7 +99,7 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 
 ## Design Notes (v1)
 
-- **In-process reverse-prompt generation in `synth`:** Rather than querying a separate `llama-server` during `synth`, v1 runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF.
+- **In-process reverse-prompt generation in `synth`:** Rather than querying a separate `llama-server` during `synth`, v1 runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `mlx_lm` on Apple silicon, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF.
 - **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `<llama_cpp_dir>/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
 - **Optional base-model comparison in `eval`:** Setting `eval.compare_base: true` (opt-in, off by default; optionally specifying `eval.base_gguf_path`) probes the raw base-model `f16` GGUF alongside the fine-tuned model on the same deterministic prompts and records fine-tuned-vs-base style cosine, IPIP flip rate, base OOD bleed rate, and 3 verbatim qualitative pairs in `scorecard.json` and `MODEL_CARD.md`.
 - **Pristine VRAM for `eval`:** eval runs in a fork at the stage boundary so llama.cpp gets pristine VRAM (7 GB held by earlier stages otherwise).

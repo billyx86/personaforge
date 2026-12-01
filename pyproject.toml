@@ -32,6 +32,21 @@ train = [
     "sentencepiece==0.2.2",
     "protobuf==7.35.1",
 ]
+mlx = [
+    # Apple-silicon (macOS arm64) backend: mlx_lm LoRA/QLoRA for synth/train/merge.
+    # torch/transformers are still needed for eval's CPU embedding model and tokenizer checks.
+    # transformers is NOT pinned to the [train] 5.5.0 pin: mlx-lm 0.32.x requires >=5.7.
+    "mlx==0.32.5",
+    "mlx-lm==0.32.2",
+    "transformers>=5.7.0",
+    "datasets==4.3.0",
+    "torch==2.11.0",
+    "huggingface_hub==1.27.0",
+    "safetensors==0.8.0",
+    "tokenizers==0.22.2",
+    "sentencepiece==0.2.2",
+    "protobuf==7.35.1",
+]
 dev = [
     "pytest==9.2.0",
     "ruff==0.17.6",
@@ -48,6 +63,7 @@ include = ["personaforge*"]
 testpaths = ["tests"]
 markers = [
     "gpu: tests requiring an NVIDIA GPU and the [train] stack",
+    "mlx: tests requiring Apple silicon and the [mlx] stack",
 ]
 
 [tool.ruff]

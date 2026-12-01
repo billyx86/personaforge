@@ -293,7 +293,9 @@ def render_model_card(
         f"transformers=`{versions.get('transformers') or 'n/a'}`, "
         f"peft=`{versions.get('peft') or 'n/a'}`, "
         f"trl=`{versions.get('trl') or 'n/a'}`, "
-        f"unsloth=`{versions.get('unsloth') or 'n/a'}` |"
+        f"unsloth=`{versions.get('unsloth') or 'n/a'}`"
+        + "".join(f", {pkg}=`{versions[pkg]}`" for pkg in ("mlx", "mlx-lm") if versions.get(pkg))
+        + " |"
     )
     lines.append(f"| GPU Model | `{gpu_name}` (GPU ID `{config_dict.get('gpu_id', 0)}`) |")
     vram_breakdown = ", ".join(

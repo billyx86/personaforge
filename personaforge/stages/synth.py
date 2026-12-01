@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from personaforge.device import release_cuda_memory, resolve_backend
+from personaforge.device import mlx_peak_memory_mib, release_cuda_memory, release_mlx_memory, resolve_backend
 from personaforge.io import atomic_write_jsonl, atomic_write_text
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -522,7 +522,8 @@ class _InProcessReversePromptGenerator:
     """Context-managed in-process reverse-prompt generator (no persistent daemon).
 
     Uses ``unsloth.FastLanguageModel`` on CUDA GPUs (imported before
-    ``transformers``/``torch``) or ``transformers.AutoModelForCausalLM`` on CPU.
+    ``transformers``/``torch``), ``mlx_lm`` on Apple silicon (backend ``mlx``),
+    or ``transformers.AutoModelForCausalLM`` on CPU.
     """
 
     def __init__(
@@ -533,9 +534,11 @@ class _InProcessReversePromptGenerator:
         max_seq_length: int,
         load_in_4bit: bool,
         backend: str = "auto",
+        seed: int | None = None,
         log_path: Path | None = None,
     ) -> None:
         self.model_id = model_id
+        self.seed = seed
         self.gpu_id = gpu_id
         self.max_seq_length = max_seq_length
         self.load_in_4bit = load_in_4bit
@@ -547,6 +550,7 @@ class _InProcessReversePromptGenerator:
         self.resolved_backend: str = "cpu"
         self.peak_vram_mib: float | None = None
         self._torch: Any = None
+        self._mlx: Any = None
 
     def __enter__(self) -> _InProcessReversePromptGenerator:
         backend_info = resolve_backend(
@@ -562,7 +566,14 @@ class _InProcessReversePromptGenerator:
             f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
         )
 
-        if chosen == "cuda":
+        if chosen == "mlx":
+            from personaforge.stages.mlx_backend import MLXGenerator
+
+            self._mlx = MLXGenerator(self.model_id, seed=self.seed, log_path=self.log_path)
+            self.model = self._mlx.model
+            self.tokenizer = self._mlx.tokenizer
+            self.backend = "mlx"
+        elif chosen == "cuda":
             os.environ["CUDA_VISIBLE_DEVICES"] = str(self.gpu_id)
 
             # Import unsloth BEFORE transformers/torch when running on CUDA.
@@ -640,8 +651,6 @@ class _InProcessReversePromptGenerator:
         timeout_s: float = 300.0,
     ) -> str:
         """Generate raw JSON candidate text for ``target_line`` with a 300s cap."""
-        from transformers import MaxTimeCriteria, StoppingCriteriaList
-
         messages = _build_reverse_prompt_messages(target_line, k_prompts)
         try:
             prompt_text = self.tokenizer.apply_chat_template(
@@ -656,6 +665,22 @@ class _InProcessReversePromptGenerator:
                 tokenize=False,
                 add_generation_prompt=True,
             )
+
+        if self._mlx is not None:
+            text, mlx_elapsed = self._mlx.generate(
+                prompt_text,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+            )
+            if mlx_elapsed >= timeout_s:
+                _append_log(
+                    self.log_path,
+                    f"[synth] WARNING: generation hit {timeout_s:.0f}s timeout ({mlx_elapsed:.1f}s)",
+                )
+            return text
+
+        from transformers import MaxTimeCriteria, StoppingCriteriaList
 
         inputs = self.tokenizer(prompt_text, return_tensors="pt")
         device = next(self.model.parameters()).device
@@ -693,6 +718,14 @@ class _InProcessReversePromptGenerator:
                 )
             except Exception:
                 pass
+        if self._mlx is not None:
+            self.peak_vram_mib = mlx_peak_memory_mib()
+            self._mlx.close()
+            self._mlx = None
+            self.model = None
+            self.tokenizer = None
+            release_mlx_memory(log_path=self.log_path)
+            return
         self.model = None
         self.tokenizer = None
         self._torch = None
@@ -933,6 +966,7 @@ def run_synth(
                 max_seq_length=cfg.train.max_seq_length,
                 load_in_4bit=cfg.train.load_in_4bit,
                 backend=ctx.backend or cfg.backend,
+                seed=cfg.seed,
                 log_path=ctx.log_path,
             ) as gen:
                 backend = gen.backend

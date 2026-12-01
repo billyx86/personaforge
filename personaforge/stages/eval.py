@@ -547,8 +547,9 @@ def build_ipip_messages(system_prompt: str, item: IPIPItem) -> list[dict[str, st
 def _llama_backend_args(backend: str) -> list[str]:
     """Return llama.cpp offload/fitting flags for the resolved backend.
 
-    GPU backend enables ``--fit on`` without ``-ngl`` so llama.cpp can auto-fit
-    layers to available VRAM (setting ``-ngl`` disables ``--fit``).
+    GPU backends (``cuda``; ``mlx`` → llama.cpp's Metal backend on Apple silicon) enable
+    ``--fit on`` without ``-ngl`` so llama.cpp can auto-fit layers to available VRAM
+    (setting ``-ngl`` disables ``--fit``).
     CPU backend forces ``-ngl 0 --fit off``.
     """
     if backend == "cpu":
@@ -1468,7 +1469,7 @@ def run_eval(
 
     f16_size_mib = gguf_by_quant["f16"].stat().st_size / (1024 * 1024)
     eval_free_vram_mib = _probe_eval_free_vram_mib(cfg.gpu_id) if chosen_backend == "cuda" else None
-    eval_mode = "fit=on" if chosen_backend == "cuda" else "ngl=0"
+    eval_mode = {"cuda": "fit=on", "mlx": "fit=on (metal)"}.get(chosen_backend, "ngl=0")
     _append_log(
         log_path,
         f"[eval] memory: f16_gguf_mib={f16_size_mib:.1f} free_vram_mib={eval_free_vram_mib} mode={eval_mode}",

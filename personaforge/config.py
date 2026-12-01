@@ -14,7 +14,7 @@ from personaforge.io import atomic_write_yaml
 
 SUPPORTED_MODALITY = "text"
 SUPPORTED_TEXT_ARCH = "Qwen3ForCausalLM"
-VALID_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "cpu"})
+VALID_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "mlx", "cpu"})
 DEFAULT_QUANTS: tuple[str, ...] = ("f16", "Q8_0", "Q5_K_M", "Q4_K_M")
 KNOWN_QUANTS: frozenset[str] = frozenset(
     {"f16", "bf16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q5_0", "Q4_K_M", "Q4_K_S", "Q4_0"}
