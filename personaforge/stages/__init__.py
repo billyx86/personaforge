@@ -60,4 +60,5 @@ __all__ = [
     "get",
     "is_stub",
     "list_stages",
+    "make_stub",
 ]

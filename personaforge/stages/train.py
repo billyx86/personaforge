@@ -301,9 +301,12 @@ def run_train(ctx: StageContext) -> StageResult:
                     }
                 )
 
+        peak_vram_bytes: int | None
+        peak_vram_mib: float | None
         if use_cuda:
-            peak_vram_bytes: int | None = int(torch.cuda.max_memory_allocated())
-            peak_vram_mib: float | None = round(peak_vram_bytes / (1024 * 1024), 2)
+            vram_bytes = int(torch.cuda.max_memory_allocated())
+            peak_vram_bytes = vram_bytes
+            peak_vram_mib = round(vram_bytes / (1024 * 1024), 2)
         else:
             peak_vram_bytes = None
             peak_vram_mib = None

@@ -329,7 +329,7 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     """Compute cosine similarity between two vectors (handles L2-normalized or raw)."""
     if len(vec_a) != len(vec_b) or not vec_a:
         raise ValueError("Vectors must be non-empty and have matching dimensions")
-    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
     norm_a = math.sqrt(sum(a * a for a in vec_a))
     norm_b = math.sqrt(sum(b * b for b in vec_b))
     if norm_a == 0.0 or norm_b == 0.0:
@@ -549,7 +549,7 @@ class LlamaServerClient:
         self._proc: subprocess.Popen[str] | None = None
         self._log_fh: Any = None
 
-    def __enter__(self) -> "LlamaServerClient":
+    def __enter__(self) -> LlamaServerClient:
         self.port = _pick_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         cmd = [
@@ -1281,8 +1281,8 @@ def build_base_comparison(
     q4_ood_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the additive ``base_comparison`` block for ``scorecard.json``."""
-    cos_base_f16_list = [cosine_similarity(be, fe) for be, fe in zip(base_embs, f16_embs)]
-    cos_base_gold_list = [cosine_similarity(be, ge) for be, ge in zip(base_embs, gold_embs)]
+    cos_base_f16_list = [cosine_similarity(be, fe) for be, fe in zip(base_embs, f16_embs, strict=True)]
+    cos_base_gold_list = [cosine_similarity(be, ge) for be, ge in zip(base_embs, gold_embs, strict=True)]
     mean_cos_base_f16 = sum(cos_base_f16_list) / max(len(cos_base_f16_list), 1)
     mean_cos_base_gold = sum(cos_base_gold_list) / max(len(cos_base_gold_list), 1)
 
@@ -1595,9 +1595,9 @@ def run_eval(
         q_embs = f16_embs if quant == "f16" else embedder(resps)
         cos_f16_list = [
             1.0 if quant == "f16" else cosine_similarity(qe, fe)
-            for qe, fe in zip(q_embs, f16_embs)
+            for qe, fe in zip(q_embs, f16_embs, strict=True)
         ]
-        cos_gold_list = [cosine_similarity(qe, ge) for qe, ge in zip(q_embs, gold_embs)]
+        cos_gold_list = [cosine_similarity(qe, ge) for qe, ge in zip(q_embs, gold_embs, strict=True)]
         mean_cos_f16 = sum(cos_f16_list) / max(len(cos_f16_list), 1)
         mean_cos_gold = sum(cos_gold_list) / max(len(cos_gold_list), 1)
 
@@ -1621,7 +1621,7 @@ def run_eval(
                     "gold": hp["gold"],
                     "response": resp,
                 }
-                for hp, resp in zip(holdout_prompts, resps)
+                for hp, resp in zip(holdout_prompts, resps, strict=True)
             ],
         }
 
@@ -1636,7 +1636,7 @@ def run_eval(
     f16_ood_items = bleed_by_quant["f16"]["items"]
     cmp_ood_items = bleed_by_quant[compare_quant]["items"]
     chosen_ood_idx = 0
-    for idx, (f_it, c_it) in enumerate(zip(f16_ood_items, cmp_ood_items)):
+    for idx, (f_it, c_it) in enumerate(zip(f16_ood_items, cmp_ood_items, strict=True)):
         if f_it["bleed"] or c_it["bleed"]:
             chosen_ood_idx = idx
             break

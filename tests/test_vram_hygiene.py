@@ -346,7 +346,7 @@ def test_merge_calls_release_cuda_memory_and_loads_merged_tokenizer_without_flag
             Path(out_dir, "tokenizer_config.json").write_text("{}", encoding="utf-8")
 
     class _FakeMergedModel:
-        def to(self, _dtype: Any) -> "_FakeMergedModel":
+        def to(self, _dtype: Any) -> _FakeMergedModel:
             return self
 
         def save_pretrained(self, out_dir: str, safe_serialization: bool = True) -> None:
@@ -354,7 +354,7 @@ def test_merge_calls_release_cuda_memory_and_loads_merged_tokenizer_without_flag
 
     class _FakePeftModel:
         @classmethod
-        def from_pretrained(cls, _base: Any, _adapter: str) -> "_FakePeftModel":
+        def from_pretrained(cls, _base: Any, _adapter: str) -> _FakePeftModel:
             return cls()
 
         def merge_and_unload(self) -> _FakeMergedModel:
@@ -474,7 +474,7 @@ def test_eval_calls_defensive_release_before_subprocesses(
         }
 
     class _MockSrv:
-        def __enter__(self) -> "_MockSrv":
+        def __enter__(self) -> _MockSrv:
             events.append("server_enter")
             return self
 

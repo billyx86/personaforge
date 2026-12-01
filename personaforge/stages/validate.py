@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from personaforge.config import check_model_arch, save_resolved_config
@@ -71,7 +71,7 @@ def run_validate(ctx: StageContext) -> StageResult:
     resolved_path = save_resolved_config(cfg, ctx.run_dir / "config.resolved.yaml")
 
     validated_payload = {
-        "validated_at": datetime.now(timezone.utc).isoformat(),
+        "validated_at": datetime.now(UTC).isoformat(),
         "run_name": cfg.name,
         "model_id": cfg.model_id,
         "modality": cfg.modality,

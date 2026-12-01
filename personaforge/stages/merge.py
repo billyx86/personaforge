@@ -214,18 +214,18 @@ def run_merge(ctx: StageContext) -> StageResult:
             import unsloth  # noqa: F401
             from unsloth import FastLanguageModel
 
+            _append_log(
+                ctx.log_path,
+                f"[merge] loading adapter via unsloth from {adapter_dir} (gpu={cfg.gpu_id}, "
+                f"max_seq_length={cfg.train.max_seq_length})",
+            )
+
             import torch
             from transformers import AutoTokenizer
 
             torch_mod = torch
             if torch.cuda.is_available():
                 torch.cuda.reset_peak_memory_stats()
-
-            _append_log(
-                ctx.log_path,
-                f"[merge] loading adapter via unsloth from {adapter_dir} (gpu={cfg.gpu_id}, "
-                f"max_seq_length={cfg.train.max_seq_length})",
-            )
             model, tokenizer = FastLanguageModel.from_pretrained(
                 model_name=str(adapter_dir),
                 max_seq_length=cfg.train.max_seq_length,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any
 
 import typer
 from pydantic import ValidationError
@@ -12,6 +12,8 @@ from personaforge import __version__
 from personaforge.config import check_model_arch, load_config
 from personaforge.manifest import STAGE_ORDER, load_manifest, manifest_path
 from personaforge.stager import Stager
+
+_DEFAULT_RUNS_DIR = Path("runs")
 
 app = typer.Typer(
     name="personaforge",
@@ -23,10 +25,10 @@ app = typer.Typer(
 
 def _build_cli_overrides(
     *,
-    gpu: Optional[int] = None,
-    backend: Optional[str] = None,
-    name: Optional[str] = None,
-    quants: Optional[str] = None,
+    gpu: int | None = None,
+    backend: str | None = None,
+    name: str | None = None,
+    quants: str | None = None,
 ) -> dict[str, Any]:
     overrides: dict[str, Any] = {}
     if gpu is not None:
@@ -43,38 +45,40 @@ def _build_cli_overrides(
 
 @app.command("run")
 def run_cmd(
-    config: Path = typer.Option(
-        ...,
-        "--config",
-        "-c",
-        help="Path to run YAML config.",
-    ),
-    gpu: Optional[int] = typer.Option(
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to run YAML config.",
+        ),
+    ],
+    gpu: int | None = typer.Option(
         None,
         "--gpu",
         help="Override gpu_id from config.",
     ),
-    backend: Optional[str] = typer.Option(
+    backend: str | None = typer.Option(
         None,
         "--backend",
         help="Execution backend: auto, cuda, or cpu (default: auto).",
     ),
-    name: Optional[str] = typer.Option(
+    name: str | None = typer.Option(
         None,
         "--name",
         help="Override run name from config.",
     ),
-    quants: Optional[str] = typer.Option(
+    quants: str | None = typer.Option(
         None,
         "--quants",
         help="Comma-separated quantization targets (e.g. f16,Q4_K_M).",
     ),
-    from_stage: Optional[str] = typer.Option(
+    from_stage: str | None = typer.Option(
         None,
         "--from",
         help=f"Start stage ({', '.join(STAGE_ORDER)}).",
     ),
-    to_stage: Optional[str] = typer.Option(
+    to_stage: str | None = typer.Option(
         None,
         "--to",
         help=f"End stage ({', '.join(STAGE_ORDER)}).",
@@ -94,11 +98,13 @@ def run_cmd(
         "--dry-run",
         help="Print stage plan and write/preserve manifest.json without executing stages.",
     ),
-    runs_dir: Path = typer.Option(
-        Path("runs"),
-        "--runs-dir",
-        help="Base output directory for runs (default: runs).",
-    ),
+    runs_dir: Annotated[
+        Path,
+        typer.Option(
+            "--runs-dir",
+            help="Base output directory for runs (default: runs).",
+        ),
+    ] = _DEFAULT_RUNS_DIR,
 ) -> None:
     """Run (or dry-run) pipeline stages in order."""
     if force and resume:
@@ -142,18 +148,20 @@ def run_cmd(
 
 @app.command("validate")
 def validate_cmd(
-    config: Path = typer.Option(
-        ...,
-        "--config",
-        "-c",
-        help="Path to run YAML config.",
-    ),
-    gpu: Optional[int] = typer.Option(
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to run YAML config.",
+        ),
+    ],
+    gpu: int | None = typer.Option(
         None,
         "--gpu",
         help="Override gpu_id from config.",
     ),
-    name: Optional[str] = typer.Option(
+    name: str | None = typer.Option(
         None,
         "--name",
         help="Override run name from config.",
@@ -186,10 +194,12 @@ def validate_cmd(
 
 @app.command("status")
 def status_cmd(
-    run_dir: Path = typer.Argument(
-        ...,
-        help="Path to run directory (e.g. runs/sherlock-qwen3-8b) or manifest.json.",
-    ),
+    run_dir: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to run directory (e.g. runs/sherlock-qwen3-8b) or manifest.json.",
+        ),
+    ],
 ) -> None:
     """Display stage statuses recorded in a run's manifest.json."""
     target = run_dir if run_dir.name == "manifest.json" else manifest_path(run_dir)

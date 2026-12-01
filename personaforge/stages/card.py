@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +126,7 @@ def render_model_card(
     generated_at: str | None = None,
 ) -> str:
     """Render a complete, honest ``MODEL_CARD.md`` string from pipeline artifacts."""
-    ts = generated_at or datetime.now(timezone.utc).isoformat()
+    ts = generated_at or datetime.now(UTC).isoformat()
     val_tel = manifest.stages["validate"].telemetry
     synth_tel = manifest.stages["synth"].telemetry
     train_tel = manifest.stages["train"].telemetry
@@ -405,7 +405,7 @@ def render_model_card(
     caveats_section_num = 5
     if isinstance(base_cmp, dict) and base_cmp:
         caveats_section_num = 6
-        f16_row = next((r for r in rows if r.get("quant") == "f16"), {})
+        f16_row: dict[str, Any] = next((r for r in rows if r.get("quant") == "f16"), {})
         probe_counts = base_cmp.get("base_probe_counts") or {}
         base_sha = str(base_cmp.get("base_sha256") or "n/a")
         base_sha_short = base_sha[:12] if len(base_sha) > 12 else base_sha
