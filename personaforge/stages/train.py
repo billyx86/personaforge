@@ -1,16 +1,15 @@
-"""Stage 3 (`train`): single-GPU unsloth QLoRA or CPU transformers+PEFT LoRA SFT."""
+"""Stage 3 (`train`): single-GPU unsloth QLoRA, Apple-silicon MLX (Q)LoRA, or CPU transformers+PEFT LoRA SFT."""
 
 from __future__ import annotations
 
 import importlib.metadata
 import json
 import os
-import resource
 import shutil
 from pathlib import Path
 from typing import Any
 
-from personaforge.device import release_cuda_memory, resolve_backend
+from personaforge.device import peak_rss_mib, release_cuda_memory, release_mlx_memory, resolve_backend
 from personaforge.io import atomic_dir_replace, atomic_write_json
 from personaforge.manifest import OutputArtifact
 from personaforge.stages.stub import StageContext, StageResult
@@ -38,7 +37,18 @@ def _append_log(log_path: Path | None, message: str) -> None:
 
 
 def _collect_package_versions() -> dict[str, str | None]:
-    pkgs = ("torch", "transformers", "peft", "trl", "datasets", "bitsandbytes", "unsloth", "unsloth_zoo")
+    pkgs = (
+        "torch",
+        "transformers",
+        "peft",
+        "trl",
+        "datasets",
+        "bitsandbytes",
+        "unsloth",
+        "unsloth_zoo",
+        "mlx",
+        "mlx-lm",
+    )
     versions: dict[str, str | None] = {}
     for pkg in pkgs:
         try:
@@ -76,12 +86,101 @@ def _load_sft_jsonl(path: Path) -> Any:
 
 
 def _peak_ram_mib() -> float:
-    """Return process peak resident set size in MiB (Linux ru_maxrss is in KiB)."""
-    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+    """Return process peak resident set size in MiB (platform-aware ``ru_maxrss`` units)."""
+    return peak_rss_mib()
+
+
+def _run_train_mlx(ctx: StageContext, backend_info: dict[str, Any]) -> StageResult:
+    """MLX (Apple silicon) training path: mlx_lm LoRA/QLoRA → MLX-format adapter dir."""
+    from personaforge.stages.mlx_backend import train_lora_mlx
+
+    cfg = ctx.config
+    data_dir = ctx.run_dir / "data"
+    adapter_tmp_dir = ctx.run_dir / "adapter.tmp"
+    if adapter_tmp_dir.exists():
+        shutil.rmtree(adapter_tmp_dir)
+    _append_log(
+        ctx.log_path,
+        f"[train] starting MLX {'QLoRA' if cfg.train.load_in_4bit else 'LoRA'} on Apple silicon "
+        f"model={cfg.model_id} epochs={cfg.train.epochs} max_steps={cfg.train.max_steps}",
+    )
+    try:
+        metrics = train_lora_mlx(
+            model_id=cfg.model_id,
+            train_sft_path=data_dir / "train_sft.jsonl",
+            eval_sft_path=data_dir / "eval_sft.jsonl",
+            adapter_out_dir=adapter_tmp_dir,
+            lora_r=cfg.train.lora_r,
+            lora_alpha=cfg.train.lora_alpha,
+            lora_dropout=cfg.train.lora_dropout,
+            lr=cfg.train.lr,
+            epochs=cfg.train.epochs,
+            max_steps=cfg.train.max_steps,
+            batch_size=cfg.train.batch_size,
+            grad_accum=cfg.train.grad_accum,
+            max_seq_length=cfg.train.max_seq_length,
+            load_in_4bit=cfg.train.load_in_4bit,
+            seed=cfg.seed,
+            log_path=ctx.log_path,
+        )
+        peak_ram_mib = _peak_ram_mib()
+        epoch_history = _extract_epoch_history(metrics["history"])
+        _append_log(
+            ctx.log_path,
+            f"[train] finished backend=mlx global_step={metrics['global_step']} "
+            f"train_loss={metrics['train_loss']:.6f} eval_loss={metrics['eval_loss']} "
+            f"peak_unified_mib={metrics['peak_unified_mib']} peak_ram_mib={peak_ram_mib}",
+        )
+        atomic_write_json(
+            adapter_tmp_dir / "train_metrics.json",
+            {
+                "backend": "mlx",
+                "train_loss": metrics["train_loss"],
+                "eval_loss": metrics["eval_loss"],
+                "global_step": metrics["global_step"],
+                # Apple silicon has unified memory; report MLX peak as the "VRAM" figure.
+                "peak_vram_bytes": int(metrics["peak_unified_mib"] * 1024 * 1024),
+                "peak_vram_mib": metrics["peak_unified_mib"],
+                "peak_ram_mib": peak_ram_mib,
+                "gpu_name": "Apple silicon (MLX/Metal)",
+                "epoch_history": epoch_history,
+            },
+        )
+        adapter_final_dir = atomic_dir_replace(adapter_tmp_dir, ctx.run_dir / "adapter")
+    except BaseException:
+        if adapter_tmp_dir.exists():
+            shutil.rmtree(adapter_tmp_dir, ignore_errors=True)
+        raise
+    finally:
+        release_mlx_memory(log_path=ctx.log_path)
+
+    adapter_files = sorted(p for p in adapter_final_dir.rglob("*") if p.is_file())
+    outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in adapter_files]
+    return StageResult(
+        outputs=outputs,
+        telemetry={
+            "backend": "mlx",
+            "backend_reason": backend_info["reason"],
+            "gpu_id": cfg.gpu_id,
+            "gpu_name": "Apple silicon (MLX/Metal)",
+            "peak_vram_bytes": int(metrics["peak_unified_mib"] * 1024 * 1024),
+            "peak_vram_mib": metrics["peak_unified_mib"],
+            "peak_ram_mib": peak_ram_mib,
+            "train_loss": metrics["train_loss"],
+            "eval_loss": metrics["eval_loss"],
+            "global_step": metrics["global_step"],
+            "micro_iters": metrics["micro_iters"],
+            "train_seconds": metrics["train_seconds"],
+            "train_rows": metrics["train_rows"],
+            "eval_rows": metrics["eval_rows"],
+            "epoch_history": epoch_history,
+            "versions": _collect_package_versions(),
+        },
+    )
 
 
 def run_train(ctx: StageContext) -> StageResult:
-    """Execute Stage 3 (`train`): unsloth QLoRA on CUDA or transformers+PEFT LoRA on CPU."""
+    """Execute Stage 3 (`train`): unsloth QLoRA on CUDA, mlx_lm (Q)LoRA on MLX, or PEFT LoRA on CPU."""
     cfg = ctx.config
     data_dir = ctx.run_dir / "data"
     train_sft_path = data_dir / "train_sft.jsonl"
@@ -103,6 +202,9 @@ def run_train(ctx: StageContext) -> StageResult:
         f"[train] resolved backend={chosen_backend} "
         f"(free_mib={backend_info['free_mib']}, reason={backend_info['reason']})",
     )
+
+    if chosen_backend == "mlx":
+        return _run_train_mlx(ctx, backend_info)
 
     use_cuda = chosen_backend == "cuda"
     train_on_responses_only = None

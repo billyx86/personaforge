@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import os
-import resource
 import shutil
 from pathlib import Path
 from typing import Any
 
-from personaforge.device import release_cuda_memory, resolve_backend
+from personaforge.device import (
+    mlx_peak_memory_mib,
+    peak_rss_mib,
+    release_cuda_memory,
+    release_mlx_memory,
+    resolve_backend,
+)
 from personaforge.io import atomic_dir_replace
 from personaforge.manifest import OutputArtifact
+from personaforge.stages.mlx_backend import is_mlx_adapter
 from personaforge.stages.stub import StageContext, StageResult
 
 REQUIRED_MERGED_FILES: tuple[str, ...] = (
@@ -187,7 +193,18 @@ def run_merge(ctx: StageContext) -> StageResult:
         log_path=ctx.log_path,
     )
     chosen_backend = backend_info["backend"]
+    mlx_adapter = is_mlx_adapter(adapter_dir)
+    if mlx_adapter and chosen_backend != "mlx":
+        raise RuntimeError(
+            f"Adapter at {adapter_dir} was trained with the MLX backend and can only be merged with "
+            f"backend='mlx' (resolved {chosen_backend!r}); re-run with --backend mlx or retrain."
+        )
+    if chosen_backend == "mlx" and not mlx_adapter:
+        # PEFT adapter (trained on CUDA/CPU) on a Mac: merge via the transformers+peft CPU path.
+        _append_log(ctx.log_path, "[merge] PEFT-format adapter with backend=mlx; merging on CPU")
+        chosen_backend = "cpu"
     use_cuda = chosen_backend == "cuda"
+    use_mlx = chosen_backend == "mlx"
     _append_log(
         ctx.log_path,
         f"[merge] resolved backend={chosen_backend} "
@@ -207,7 +224,21 @@ def run_merge(ctx: StageContext) -> StageResult:
     save_method = "merged_16bit"
 
     try:
-        if use_cuda:
+        if use_mlx:
+            from transformers import AutoTokenizer
+
+            from personaforge.stages.mlx_backend import fuse_lora_mlx
+
+            # Reference IDs come from the tokenizer saved with the adapter at train time.
+            ref_special_ids = capture_special_token_ids(AutoTokenizer.from_pretrained(str(adapter_dir)))
+            fuse_info = fuse_lora_mlx(
+                model_id=cfg.model_id,
+                adapter_dir=adapter_dir,
+                out_dir=merged_tmp_dir,
+                log_path=ctx.log_path,
+            )
+            save_method = f"mlx_fuse_{fuse_info['dtype'].replace('mlx.core.', '')}"
+        elif use_cuda:
             os.environ["CUDA_VISIBLE_DEVICES"] = str(cfg.gpu_id)
 
             # Import unsloth FIRST before transformers/torch.
@@ -282,9 +313,9 @@ def run_merge(ctx: StageContext) -> StageResult:
         peak_vram_mib: float | None = (
             round(torch_mod.cuda.max_memory_allocated() / (1024 * 1024), 2)
             if (use_cuda and torch_mod is not None and torch_mod.cuda.is_available())
-            else None
+            else (mlx_peak_memory_mib() if use_mlx else None)
         )
-        peak_ram_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+        peak_ram_mib = peak_rss_mib()
 
         merged_final_dir = atomic_dir_replace(merged_tmp_dir, ctx.run_dir / "merged")
         _append_log(
@@ -304,7 +335,10 @@ def run_merge(ctx: StageContext) -> StageResult:
         tokenizer = None
         reloaded_tokenizer = None
         torch_mod = None
-        release_cuda_memory(log_path=ctx.log_path)
+        if use_mlx:
+            release_mlx_memory(log_path=ctx.log_path)
+        else:
+            release_cuda_memory(log_path=ctx.log_path)
 
     merged_files = sorted(p for p in merged_final_dir.rglob("*") if p.is_file())
     outputs = [OutputArtifact.from_path(p, base_dir=ctx.run_dir) for p in merged_files]

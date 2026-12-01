@@ -61,7 +61,7 @@ def run_cmd(
     backend: str | None = typer.Option(
         None,
         "--backend",
-        help="Execution backend: auto, cuda, or cpu (default: auto).",
+        help="Execution backend: auto, cuda, mlx, or cpu (default: auto).",
     ),
     name: str | None = typer.Option(
         None,
