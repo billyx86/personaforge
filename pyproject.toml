@@ -57,6 +57,11 @@ dev = [
 [project.scripts]
 personaforge = "personaforge.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/billyx86/personaforge"
+Repository = "https://github.com/billyx86/personaforge"
+Issues = "https://github.com/billyx86/personaforge/issues"
+
 [tool.setuptools.packages.find]
 include = ["personaforge*"]
 
