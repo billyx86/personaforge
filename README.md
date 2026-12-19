@@ -112,6 +112,10 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 - **`f16`-as-oracle scope:** Quantization KLD, IPIP flip rate, and `f16` style cosine measure degradation relative to the fine-tuned `f16` model, not absolute character quality.
 - **Small-corpus limits & base-model bias:** Small character corpora easily overfit (flagged via `eval_loss > train_loss` in `MODEL_CARD.md`), and synthetic reverse-prompts inherit phrasing and refusal priors from the base model.
 
+## Releases
+
+Pushing a `v*` tag (e.g. `v0.1.0`) triggers `.github/workflows/release.yml`, which builds the wheel and creates a GitHub Release with notes extracted from `CHANGELOG.md`. Ensure a matching `## [X.Y.Z]` section exists in [CHANGELOG.md](CHANGELOG.md) before pushing the tag, or the workflow will fail without publishing.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
