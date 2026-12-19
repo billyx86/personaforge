@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from personaforge.cli import app
@@ -93,3 +95,63 @@ def test_cli_status_missing_run_dir(tmp_path: Path) -> None:
 
     assert result.exit_code == 1, result.output
     assert "Manifest not found" in result.output
+
+
+def test_cli_validate_happy_path_local_model(tmp_path: Path) -> None:
+    """`validate` exercises the real local check_model_arch path and exits 0."""
+    model_dir = tmp_path / "local-qwen3"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}),
+        encoding="utf-8",
+    )
+    lines_file = tmp_path / "lines.txt"
+    lines_file.write_text("Elementary, my dear Watson.\n", encoding="utf-8")
+    llama_cpp_dir = tmp_path / "llama.cpp"
+    llama_cpp_dir.mkdir()
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "local-validate-smoke",
+                "model_id": str(model_dir),
+                "lines_path": str(lines_file),
+                "llama_cpp_dir": str(llama_cpp_dir),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["validate", "--config", str(cfg_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Config OK" in result.output
+    assert "verified_local" in result.output
+
+
+def test_cli_validate_missing_config_path(tmp_path: Path) -> None:
+    """`validate` against a non-existent config path exits 1 with 'Validation failed:'."""
+    missing_cfg = tmp_path / "does-not-exist.yaml"
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["validate", "--config", str(missing_cfg)])
+
+    assert result.exit_code == 1, result.output
+    assert "Validation failed:" in result.output
+
+
+def test_cli_validate_invalid_modality(tmp_path: Path) -> None:
+    """`validate` rejects unsupported modality='video' before any arch check."""
+    cfg_path = tmp_path / "bad_modality.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump({"name": "bad-modality", "modality": "video"}),
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["validate", "--config", str(cfg_path)])
+
+    assert result.exit_code == 1, result.output
+    assert "Validation failed:" in result.output
