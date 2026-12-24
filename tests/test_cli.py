@@ -55,6 +55,84 @@ def test_cli_run_force_and_resume_conflict(tmp_path: Path, monkeypatch: pytest.M
     assert "Flag conflict: --force and --resume cannot be combined." in result.output
 
 
+def test_cli_run_stops_at_failing_validate_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`run` exits 1 and reports the failed stage when `validate` fails on a local model dir."""
+    monkeypatch.chdir(REPO_ROOT)
+    no_config_dir = tmp_path / "no-config-dir"
+    no_config_dir.mkdir()
+    lines_file = tmp_path / "lines.txt"
+    lines_file.write_text("Elementary, my dear Watson.\n", encoding="utf-8")
+    llama_cpp_dir = tmp_path / "llama.cpp"
+    llama_cpp_dir.mkdir()
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "local-missing-config-json",
+                "model_id": str(no_config_dir),
+                "lines_path": str(lines_file),
+                "llama_cpp_dir": str(llama_cpp_dir),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "--config", str(cfg_path), "--runs-dir", str(tmp_path / "runs")],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Pipeline stopped at stage 'validate'" in result.output
+
+
+@pytest.mark.parametrize(
+    "stage_args",
+    [
+        ["--from", "not-a-stage"],
+        ["--to", "not-a-stage"],
+        ["--from", "card", "--to", "validate"],
+    ],
+)
+def test_cli_run_invalid_stage_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage_args: list[str]
+) -> None:
+    """`run` rejects invalid `--from`/`--to` stage selections with exit 1."""
+    monkeypatch.chdir(REPO_ROOT)
+    local_model_dir = tmp_path / "local-model"
+    local_model_dir.mkdir()
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "invalid-stage-selection",
+                "model_id": str(local_model_dir),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--config",
+            str(cfg_path),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            *stage_args,
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Stage selection error:" in result.output
+
+
 def test_cli_status_reads_fixture_manifest(tmp_path: Path) -> None:
     """`status` renders stage states for a valid manifest with done and missing stages."""
     run_dir = tmp_path / "fixture-run"
