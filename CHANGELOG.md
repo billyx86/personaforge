@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 
 - **v0.1.0 seven-stage personality pipeline** (`validate → synth → train → merge → export → eval → card`) for dense Qwen3 models (`Qwen3ForCausalLM`), exposed through the `personaforge` Typer CLI (`run`, `validate`, `status`).
