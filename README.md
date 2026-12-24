@@ -114,7 +114,12 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 
 ## Releases
 
-Pushing a `v*` tag (e.g. `v0.1.0`) triggers `.github/workflows/release.yml`, which builds the wheel and creates a GitHub Release with notes extracted from `CHANGELOG.md`. Ensure a matching `## [X.Y.Z]` section exists in [CHANGELOG.md](CHANGELOG.md) before pushing the tag, or the workflow will fail without publishing.
+Pushing a `vX.Y.Z` tag (e.g. `v0.1.0`, strict `vMAJOR.MINOR.PATCH` semver) triggers `.github/workflows/release.yml`, which:
+
+1. **Verifies the tag against `pyproject.toml`**: before building, the workflow checks that `$GITHUB_REF_NAME` has a `v` prefix followed by strict `MAJOR.MINOR.PATCH` semver and matches `project.version` in [pyproject.toml](pyproject.toml). Mismatched or malformed tags fail loudly without publishing.
+2. **Builds and publishes all distribution artifacts**: runs `python -m build` and uploads both the wheel (`.whl`) and source distribution (`.tar.gz`) via `dist/*` to a GitHub Release with notes extracted from [CHANGELOG.md](CHANGELOG.md) by [scripts/extract_release_notes.py](scripts/extract_release_notes.py). Ensure a non-empty `## [X.Y.Z]` section exists in [CHANGELOG.md](CHANGELOG.md) before pushing the tag.
+
+**Distribution trust decision (v0.1.0):** Releases are published to **GitHub Releases only** (no PyPI upload or PyPI Trusted Publishing yet). For `v0.1.0`, keeping distribution scoped to GitHub Releases avoids claiming a PyPI package namespace and setting up external OIDC publishing while the CLI and pipeline are still stabilizing, while still providing versioned wheel and sdist artifacts directly from tagged commits. To enable PyPI Trusted Publishing later: register the repository and `.github/workflows/release.yml` as a Trusted Publisher on PyPI, grant `id-token: write` to a dedicated publish job/environment, and add a SHA-pinned `pypa/gh-action-pypi-publish` step uploading `dist/*`.
 
 ## License
 
