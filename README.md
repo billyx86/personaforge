@@ -1,5 +1,7 @@
 # personaforge
 
+[![CI](https://github.com/billyx86/personaforge/actions/workflows/ci.yml/badge.svg)](https://github.com/billyx86/personaforge/actions/workflows/ci.yml)
+
 `personaforge` is a CLI-first, single-GPU local-LLM personality pipeline for dense Qwen3 models (`Qwen3ForCausalLM`). Given a Hugging Face model ID and a plain-text file of character lines, it runs seven resumable, atomic stages — `validate → synth → train → merge → export → eval → card` — to produce merged weights, quantized GGUF artifacts (`f16`, `Q8_0`, `Q5_K_M`, `Q4_K_M`), an f16-as-oracle quantization scorecard, and an auto-generated `MODEL_CARD.md`.
 
 > **Status:** All **7 stages (`validate`, `synth`, `train`, `merge`, `export`, `eval`, `card`) are live and implemented** with atomic writes, manifest resume/hash-invalidation, deterministic `f16`-as-oracle evaluation, and auto-generated model cards. Note: the committed smoke config (`configs/smoke_qwen3_0.6b.yaml`) runs `Qwen/Qwen3-0.6B` on 30 synthetic lines for 5 steps to validate the pipeline end-to-end — it is **not** a production character personality model.
@@ -46,6 +48,25 @@ personaforge status runs/smoke-qwen3-0.6b
 ```
 
 > **Environment note:** The CLI and unit test suite (`pytest -q`) only require the lightweight runtime dependencies installed by `pip install -e .` (plus `pytest`). Running the full 7-stage pipeline (`synth`, `train`, `merge`, `export`, `eval`) requires the optional `[train]` ML stack (exact Python 3.13 reference pins are in `requirements.lock`) and a local `llama.cpp` build pointed to by `llama_cpp_dir` in your YAML config (defaults to `~/llama.cpp`). If you already maintain a prepared PyTorch/Unsloth virtual environment, activate it and run `pip install -e . --no-deps`.
+
+## Development & Testing
+
+Install the package with the pinned dev tools (`pytest`, `ruff`, `mypy`):
+
+```bash
+pip install -e ".[dev]"
+# or: pip install -e . && pip install pytest ruff mypy
+```
+
+Run the test suite, linter, and type checker before opening a PR:
+
+```bash
+pytest -q
+ruff check .
+mypy personaforge
+```
+
+**Release note:** `.github/workflows/release.yml` verifies that any pushed `vX.Y.Z` tag matches `pyproject.toml`, and `CHANGELOG.md` `[Unreleased]` is expected to cite the PR before a tag is pushed (see [scripts/extract_release_notes.py](scripts/extract_release_notes.py)).
 
 ## CPU Mode
 
