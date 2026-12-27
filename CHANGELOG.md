@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **CI workflow SHA pinning (#25):** pinned `actions/checkout` and `actions/setup-python` in `.github/workflows/ci.yml` to immutable commit SHAs matching `.github/workflows/release.yml`.
+- **README development & testing docs (#26):** added a `Development & Testing` section documenting `[dev]` installation, `pytest`, `ruff`, `mypy`, and release tag/changelog expectations.
+
 ### Planned (v2)
 
 - Multimodal VLM support, an MLX-native quantize/eval runner (avoiding the `llama.cpp` conversion step on Apple Silicon), and deferred v1 items (Ollama `Modelfile` export, SillyTavern character-card stub, optional LLM-judge scorer) — see [ROADMAP.md](ROADMAP.md).
