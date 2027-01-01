@@ -101,7 +101,7 @@ After running `configs/smoke_qwen3_0.6b.yaml` (`Qwen/Qwen3-0.6B` + `tests/fixtur
 - Quantization scorecard: `runs/smoke-qwen3-0.6b/eval/scorecard.json`
 - 3 unedited `f16`-vs-`Q4_K_M` qualitative diffs: `runs/smoke-qwen3-0.6b/eval/qualitative_diff.json`
 - Run manifest & per-stage telemetry: `runs/smoke-qwen3-0.6b/manifest.json`
-- Exported GGUF weights: `runs/smoke-qwen3-0.6b/gguf/`
+- Exported GGUF weights & Ollama Modelfile: `runs/smoke-qwen3-0.6b/gguf/` (includes `gguf/Modelfile`, targeting the smallest exported quant; load directly with `ollama create <name> -f runs/<name>/gguf/Modelfile`)
 
 ## Pipeline Layout
 
@@ -113,7 +113,7 @@ HF model_id + character lines (.txt)
    │               │            │            │             │             │           │
    ▼               ▼            ▼            ▼             ▼             ▼           ▼
 config.resolved  data/*.jsonl  adapter/    merged/    gguf/*.gguf   eval/*.json  MODEL_CARD.md
-data/validated   eval/holdout
+data/validated   eval/holdout                         gguf/Modelfile
 ```
 
 All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 input hashes, outputs, durations, and telemetry), with per-stage logs in `runs/<name>/logs/<stage>.log`.
@@ -121,7 +121,7 @@ All run state is tracked atomically in `runs/<name>/manifest.json` (SHA-256 inpu
 ## Design Notes (v1)
 
 - **In-process reverse-prompt generation in `synth`:** Rather than querying a separate `llama-server` during `synth`, v1 runs reverse-prompt generation **in-process** on the base model (`unsloth.FastLanguageModel` on CUDA, `mlx_lm` on Apple silicon, `transformers.AutoModelForCausalLM` on CPU fallback). This reuses the active Python environment and single-GPU allocation directly without requiring an extra pre-exported base-model GGUF or a persistent background server during data synthesis, while preserving verbatim character lines, candidate rejection filters, and ChatML `enable_thinking=False` packing. Stage 6 (`eval`) uses `<llama_cpp_dir>/build/bin/llama-server` and `llama-perplexity` sequentially per exported GGUF.
-- **Explicit `llama.cpp` export:** Stage 5 (`export`) calls `<llama_cpp_dir>/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`.
+- **Explicit `llama.cpp` export & Ollama `Modelfile`:** Stage 5 (`export`) calls `<llama_cpp_dir>/convert_hf_to_gguf.py` and `llama-quantize` directly rather than `unsloth`'s `save_pretrained_gguf`, then atomically writes `gguf/Modelfile` pointing at the smallest exported quant (e.g. `Q4_K_M`, falling back to `bf16`/`f16`) with `config.system_prompt` embedded verbatim so you can import the trained character in one command (`ollama create <name> -f runs/<name>/gguf/Modelfile`).
 - **Optional base-model comparison in `eval`:** Setting `eval.compare_base: true` (opt-in, off by default; optionally specifying `eval.base_gguf_path`) probes the raw base-model `f16` GGUF alongside the fine-tuned model on the same deterministic prompts and records fine-tuned-vs-base style cosine, IPIP flip rate, base OOD bleed rate, and 3 verbatim qualitative pairs in `scorecard.json` and `MODEL_CARD.md`.
 - **Pristine VRAM for `eval`:** eval runs in a fork at the stage boundary so llama.cpp gets pristine VRAM (7 GB held by earlier stages otherwise).
 - **Version-pin philosophy:** Exact Python dependencies are pinned in `requirements.lock`, and both the `personaforge` git SHA and `llama.cpp` git SHA are recorded in every `manifest.json` and `MODEL_CARD.md`.

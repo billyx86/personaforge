@@ -20,7 +20,7 @@ Honest deferral list, not a promise. Ordered roughly by priority.
 
 ## v2 — v1 deferrals
 
-- **Ollama `Modelfile` generator** — emit a ready-to-run Modelfile alongside the GGUFs (v1 shipped without one).
+- **Ollama `Modelfile` generator — DONE (#23)**: Stage 5 (`export`) emits an atomic `gguf/Modelfile` alongside the exported GGUFs (`personaforge/stages/modelfile.py`), targeting the smallest exported quant (e.g. `Q4_K_M`, with `bf16`/`f16` fallback) and embedding `config.system_prompt` verbatim so the trained character is one `ollama create <name> -f runs/<name>/gguf/Modelfile` away.
 - **SillyTavern character-card stub** — generate a character-card stub (JSON + PNG placeholder) from the trained character.
 - **Optional LLM-judge secondary scorer** — current scorecard is fully deterministic (KLD, IPIP Likert, style, bleed); an LLM-as-judge can be added as a secondary column without affecting the deterministic core.
 
