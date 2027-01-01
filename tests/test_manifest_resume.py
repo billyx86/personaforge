@@ -203,6 +203,7 @@ def test_export_stage_atomic_subprocess_no_mmproj_no_imatrix(tmp_path: Path) -> 
         "gguf/export-unit-f16.gguf",
         "gguf/export-unit-Q8_0.gguf",
         "gguf/export-unit-Q4_K_M.gguf",
+        "gguf/Modelfile",
     ]
     assert list((run_dir / "gguf").glob("*.tmp")) == []
     assert (run_dir / "logs" / "export.log").is_file()
